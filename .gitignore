@@ -1,0 +1,29 @@
+# Build and test output
+[Bb]in/
+[Oo]bj/
+TestResults/
+node_modules/
+dist/
+coverage/
+*.log
+
+# Local configuration and data
+.env
+.env.*
+!.env.example
+appsettings.*.local.json
+*.pfx
+*.pem
+*.key
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+
+# Editors
+.vs/
+.idea/
+*.user
+.DS_Store
