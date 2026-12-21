@@ -1,0 +1,35 @@
+body {
+  margin: 0;
+  background: #f5f7fa;
+  color: #1c283a;
+  font: 1rem/1.6 system-ui, sans-serif;
+}
+main {
+  max-width: 32rem;
+  margin: 8vh auto;
+  padding: 1.5rem;
+  background: white;
+  border: 1px solid #dde3ea;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+h1 { margin: 0; font-size: 1.5rem; }
+h2 { font-size: 1rem; }
+.success { color: #086549; }
+.error { color: #b22523; }
+dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: .5rem 1rem;
+}
+dt { color: #526075; }
+dd { margin: 0; }
+button {
+  padding: .5rem 1.25rem;
+  font: inherit;
+  background: #234ca0;
+  color: white;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
