@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Aar.Daemon/Aar.Daemon.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Aar.Daemon.Tests/Aar.Daemon.Tests.csproj" />
+  </Folder>
+</Solution>
