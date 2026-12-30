@@ -57,6 +57,7 @@ it('serializes saves, compares the 409 draft and clears private state on 401', a
   fireEvent.click(save)
   expect(post).toHaveBeenCalledTimes(1)
   expect(JSON.parse(post.mock.calls[0][1].body)).toEqual({
+    expectedSubjectId: 'subject',
     expectedRevision: 1,
     changeId: expect.any(String),
     credentials: [{ ...credential, label: '草稿' }],
@@ -140,4 +141,51 @@ it('renders bound contributions and rejects stale panel state', async () => {
   await screen.findByText(/面板状态待核对/)
   expect(screen.queryByText('启用')).toBeNull()
   expect(screen.queryByText(/设置入口/)).toBeNull()
+})
+
+it('discards the old subject after a rejected rebased save and requires a fresh snapshot', async () => {
+  const current = { ...config, revision: 2 }
+  const post = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ error: 'revision_conflict', current }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ error: 'subject_changed', current: null }, { status: 409 }))
+    .mockResolvedValueOnce(new Response(null, { status: 401 }))
+  const data = mount(post)
+  fireEvent.change(await screen.findByDisplayValue('初始'), { target: { value: '旧草稿' } })
+  fireEvent.click(screen.getByText('保存配置'))
+  fireEvent.click(await screen.findByText('保留草稿并更新基准'))
+  fireEvent.click(screen.getByText('保存配置'))
+  await screen.findByText(/主体已变更.*未写入.*刷新状态/)
+  expect(JSON.parse(post.mock.calls[1][1].body)).toMatchObject({
+    expectedSubjectId: 'subject',
+    expectedRevision: 2,
+  })
+  expect(screen.queryByDisplayValue('旧草稿')).toBeNull()
+  expect(screen.queryByText('保留草稿并更新基准')).toBeNull()
+  expect(screen.queryByText('保存配置')).toBeNull()
+  Object.assign(data['host/status'] as object, {
+    subjectId: 'replacement',
+    config: { ...current, credentials: [{ ...credential, label: '新主体' }] },
+  })
+  data['host/panels'] = { revision: 2, panels: [] }
+  fireEvent.click(screen.getByText('刷新状态'))
+  await screen.findByDisplayValue('新主体')
+  expect(screen.queryByDisplayValue('旧草稿')).toBeNull()
+  fireEvent.click(screen.getByText('开启安全模式'))
+  expect(JSON.parse(post.mock.calls[2][1].body)).toMatchObject({
+    expectedSubjectId: 'replacement',
+    expectedRevision: 2,
+  })
+  await screen.findByLabelText('管理令牌')
+})
+
+it('isolates a draft when refresh finds another subject at the same revision', async () => {
+  const data = mount(vi.fn())
+  fireEvent.change(await screen.findByDisplayValue('初始'), { target: { value: '旧草稿' } })
+  Object.assign(data['host/status'] as object, { subjectId: 'replacement' })
+  fireEvent.click(screen.getByText('刷新状态'))
+  await screen.findByText('replacement')
+  expect(screen.queryByDisplayValue('旧草稿')).toBeNull()
+  expect(screen.queryByText('保留草稿并更新基准')).toBeNull()
+  await screen.findByText(/主体已变更/)
 })

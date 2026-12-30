@@ -15,6 +15,7 @@ export function useHost({ session, onClear, onSession }: Access) {
   const [backup, setBackup] = useState('')
   const operation = useRef<AbortController | null>(null)
   const config = view?.status.config
+  const subjectId = view?.status.subjectId
 
   // Serialize mutations with their read-back. Never replay an ambiguous write.
   async function run(path?: string, body?: object, accepted?: () => void) {
@@ -55,18 +56,30 @@ export function useHost({ session, onClear, onSession }: Access) {
       const next = await snapshot(signal)
       if (signal.aborted) return
       if (
-        next.status.subjectId === view?.status.subjectId &&
+        next.status.subjectId === subjectId &&
         next.status.config &&
         next.status.config.revision < minimum
       )
         throw new Error()
       setView(next)
       setStale(false)
+      if (view && next.status.subjectId && next.status.subjectId !== subjectId) {
+        if (path !== 'host/recovery/rebuild-storage') setBackup('')
+        setMessage('主体已变更，旧草稿已清除。请核对当前主体 ID 和配置。')
+        return
+      }
       setMessage(path === 'host/rescan' ? '已重新扫描，请查看诊断。' : receipt)
     } catch (error) {
       if (signal.aborted) return
       if (error instanceof Rejection) {
         if (error.status === 401) return onClear('会话已失效，请重新登录。')
+        if (error.status === 409 && error.message === 'subject_changed') {
+          setView(undefined)
+          setBackup('')
+          setStale(true)
+          setMessage('主体已变更，本次操作未写入，旧草稿已清除。请点击“刷新状态”核对主体 ID 和配置。')
+          return
+        }
         if (error.status === 409 && error.current && view) {
           setView({
             ...view,
@@ -138,10 +151,15 @@ export function useHost({ session, onClear, onSession }: Access) {
   }, [session])
 
   function publish(action: string, fields: object = {}, accepted?: () => void) {
-    if (!config || stale) return
+    if (!subjectId || !config || stale) return
     return run(
       'host/' + action,
-      { ...fields, expectedRevision: config.revision, changeId: crypto.randomUUID() },
+      {
+        ...fields,
+        expectedSubjectId: subjectId,
+        expectedRevision: config.revision,
+        changeId: crypto.randomUUID(),
+      },
       accepted,
     )
   }
