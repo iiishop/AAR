@@ -48,7 +48,48 @@ npm run dev
 - **配置损坏**时确认“恢复上次可用配置”，将最新有效快照发布为新修订。没有有效快照时停机并从外部备份恢复。
 - **存储只读**时按页面路径恢复数据库文件和父目录的写权限，再重启宿主。数据库损坏时优先停机并从外部备份恢复。仅在接受新主体和空配置时确认“备份并重建数据库”，记录页面返回的损坏库备份路径。
 
-管理端口展示 `Manager.UI.Panel`、`Manager.UI.SettingsPage` 输入与 `Host.Management.Query`、`Host.Management.Command` 输出。当前默认 `IPluginCatalogProvider` 返回空目录内容，`IHostPortDispatcher` 对未绑定的查询和命令返回 404。插件装配器、画布和业务面板尚未接入。
+## 插件目录与 SDK
+
+构建方案后，将 `backend/samples/Writer/bin/Debug/net10.0` 和 `backend/samples/Reader/bin/Debug/net10.0` 各自的**内容**复制到两个独立目录，例如 `plugins/local/examples/writer/`、`plugins/official/reader/`。请从仓库根目录执行以下 Bash 示例，再启动宿主。
+
+```bash
+export AAR_PLUGINS_DIR="$PWD/backend/src/Aar.Daemon/bin/Debug/net10.0/plugins"
+for name in Writer Reader; do
+  mkdir -p "$AAR_PLUGINS_DIR/local/examples/$name"
+  cp -R "backend/samples/$name/bin/Debug/net10.0/." "$AAR_PLUGINS_DIR/local/examples/$name/"
+done
+```
+
+启动、目录变化及 `POST /api/host/rescan` 都会递归查找 `aar-plugin.json`。遇到包根即停止下钻。稳定身份是 `pluginId`，移动整个文件夹只改变路径。重复 ID 全部隔离。扫描只读取清单和文件字节，按相对路径排序，对每个文件拼接 UTF-8 路径、零字节和文件 SHA-256 后计算整个包的 SHA-256。修改资源也会使信任失效。清单中的 `source` 是作者声明，管理员需独立确认来源。
+
+- [Writer 清单](backend/samples/Writer/aar-plugin.json) 展示设置页和可选部件。[Reader 清单](backend/samples/Reader/aar-plugin.json) 按事件契约接收更新。清单使用精确大小写，`files` 可列出必需的非空资源相对路径。标识符以 ASCII 字母或数字开头，后续可用字母、数字、点、下划线和短横线。
+- `declarative` 包可沿用上述设置页和管理端口，删除 `assembly`、DLL 和事件部件，改用自己的 ID。授权并接通后立即生效。页面字段支持 `text`、`integer`、`boolean`，默认必填，文本默认最多 256 个字符。
+- `dotnet-assembly` 包提供单个入口 DLL，引用 [Aar.PluginSdk](backend/src/Aar.PluginSdk/Plugin.cs)，导出一个带无参构造函数的 `IPlugin`。通过 `Create(partId)` 返回查询、保存或事件处理器。可选部件不可用时其余健康部件仍可服务。仅在启动时校验受信摘要并从同一份字节加载。每个包使用独立 AssemblyLoadContext，共享宿主 SDK 和契约。只支持受信任的进程内代码，加载上下文不提供安全沙箱。变更、停用或移除会收回路由，代码驻留到进程退出。
+- 处理器同步执行。只在调用内使用宿主提供的私有状态和事件接口。保存和订阅者写入使用同一个 SQLite 事务，异常订阅者的写入和派生事件会丢弃。每次保存最多产生 256 个事件，根事件深度为 0，最多派生到 8 层。事件在请求内分发，不提供异步重投。
+
+## 管理台装配接口
+
+沿用管理会话、回环 Origin 和写入 CSRF 校验。装配图、显式断开、回执和私有数据保存在 `host.db`，按主体隔离。图修订独立于宿主配置与画布布局。安全模式、只读或损坏时插件接口返回 503。以下路径均相对于 `/api`。
+
+1. `GET /plugins/graph` 读取 `subjectId`、`revision`、`console`、`packages`、`absent`、`bindings`、`compatibility`、`gaps`、`detached`、`diagnostics`。包内有清单、路径、摘要、安装与加载版本、授权、部件、冲突和故障。连线端点采用 `pluginId/partId/portId`。输出声明精确 SemVer，输入接受 npm 风格范围。方向、语义、交互方式和作用域必须匹配，两端须各自获权。最少连接数默认 0，最多默认不限，有限容量端存在多个候选时需手选。可通过 `autoConnect: false` 禁用自动连接。`startupDependency: true` 表示本端启动依赖对端，成环返回 409 和闭合 `cycle` 路径。
+2. 拖入时 `POST /plugins/stage` 使用 multipart，每个文件的 filename 为去掉顶层文件夹后的相对路径，分隔符为 `/`。单包最多 16 MiB、256 个文件和目录项、32 层，清单最多 128 KiB。禁止链接、绝对路径、越界和重复路径。返回 `stageId`、`manifest`、`digest`、`target`、`conflict`。取消用 `DELETE /plugins/stage/{stageId}`。暂存目录为数据目录下的 `staging`，须位于插件目录之外，提交使用同文件系统目录移动。不会覆盖现有目录。进程在移动后、事务完成前退出时，先重扫核对，再按磁盘包流程安装。
+3. `POST /plugins/preflight` 和 `POST /plugins/commit` 使用相同 JSON，分别预览和提交。用图中真实值替换下列示意值。暂存安装仅支持一个 `install` 或 `activate` 动作，并额外传入 `stageId`。磁盘包可批量操作。
+
+```json
+{
+  "expectedSubjectId": "<subjectId>",
+  "expectedRevision": 1,
+  "changeId": "<new UUID>",
+  "actions": [
+    { "kind": "activate", "pluginId": "sample.writer", "digest": "<writer digest>", "grants": ["use"] },
+    { "kind": "activate", "pluginId": "sample.reader", "digest": "<reader digest>", "grants": ["use"] }
+  ]
+}
+```
+
+`activate` 合并了 `install`（附 digest）、`trust`（附 digest 和 grants）、`enable`。还可 `disable`、`revoke`、`uninstall`，保留私有数据和磁盘包。启停可附可选部件 `part`。连线动作如 `{"kind":"disconnect","from":"sample.writer/main/changed","to":"sample.reader/main/updates"}`，改用 `connect` 可显式恢复。每次新提交使用新 UUID，响应丢失时以相同请求重试。主体、修订或回执冲突返回 409，请重读图再决定。预检和失败提交不发布新装配。
+
+4. 两个程序集显示 `pendingRestart` 时重启并重新登录。通过 `GET /ports/console` 获取当前有效贡献。向 `POST /ports/query` 发送 `{"target":"sample.reader/main/view","operation":"get"}`，首次连接返回 `status: no_data`。向 `POST /ports/command` 发送 `{"target":"sample.writer/main/edit","operation":"save","payload":{"text":"hello"}}`，再查 Reader 可读到 hello。断开事件连线后再保存，Reader 保留旧值。设置保存可同时附上上述三个并发字段以启用幂等回执，校验当前装配修订，保存本身不推进装配修订。非法字段返回 400，无权返回 403，未绑定返回 404，处理故障返回 503。
 
 ## 测试与构建
 
@@ -56,7 +97,7 @@ npm run dev
 
 ```bash
 dotnet build backend/AAR.slnx
-dotnet test backend/tests/Aar.Daemon.Tests --no-build
+dotnet test backend/AAR.slnx --no-build
 
 cd frontend
 npm ci

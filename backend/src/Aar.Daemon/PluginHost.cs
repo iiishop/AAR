@@ -1,0 +1,199 @@
+using Aar.Contracts;
+using Aar.PluginSdk;
+
+using System.Runtime.Loader;
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace Aar.Daemon;
+
+internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPluginCatalogProvider, IHostPortDispatcher
+{
+    readonly object gate = new();
+    readonly Dictionary<string, Loaded> loaded = [];
+    Packages packages = new();
+    Guid? subject;
+
+    public void Start()
+    {
+        lock (gate)
+        {
+            try { Refresh(true); }
+            catch (HostError) { /* host recovery stays available */ }
+        }
+    }
+
+    static string Inventory(Packages found) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+            found.Found.Select(p => new { p.RelativePath, p.Digest }))));
+    void Refresh(bool startup = false)
+    {
+        var found = Packages.Scan(paths.Plugins);
+        var inventory = Inventory(found);
+        store.Plugins((id, state) =>
+        {
+            if (subject != id) { loaded.Clear(); subject = id; }
+            foreach (var pair in loaded.ToArray())
+                if (!found.Found.Any(p => p.Id == pair.Key && !found.Conflict(p) && p.Digest == pair.Value.Digest))
+                    loaded[pair.Key] = pair.Value with { Suspended = true };
+            if (startup)
+            {
+                var plan = new AssemblyGraph(found, state, loaded, [], false, planning: true);
+                foreach (var key in plan.StartupOrder())
+                {
+                    var p = found.Found.FirstOrDefault(p => p.Id == key && !found.Conflict(p));
+                    if (p?.Manifest.Runtime == "dotnet-assembly") Load(p, state.Plugins[key]);
+                }
+            }
+            if (state.Inventory != inventory)
+            {
+                state.Inventory = inventory;
+                state.Revision++;
+            }
+            _ = new AssemblyGraph(found, state, loaded, [], false);
+            return true;
+        });
+        packages = found;
+    }
+
+    void Load(Package package, Installation install)
+    {
+        var parts = new Dictionary<string, IPluginPart>();
+        try
+        {
+            var current = Packages.Read(Path.Combine(paths.Plugins, package.RelativePath), package.RelativePath, out var bytes);
+            if (current.Digest != install.TrustedDigest || bytes == null) return;
+            var context = new AssemblyLoadContext(package.Id);
+            var assembly = context.LoadFromStream(new MemoryStream(bytes));
+            var type = assembly.GetExportedTypes().Single(t => typeof(IPlugin).IsAssignableFrom(t) && !t.IsAbstract);
+            var plugin = (IPlugin)Activator.CreateInstance(type)!;
+            foreach (var part in package.Manifest.Parts)
+            {
+                try
+                {
+                    if (plugin.Create(part.Id) is { } handler) parts.Add(part.Id, handler);
+                }
+                catch (Exception) { /* graph reports part_unavailable */ }
+            }
+        }
+        catch (Exception)
+        {
+            loaded[package.Id] = new(package.Manifest.Version, package.Digest, [], Failed: true);
+            return;
+        }
+        loaded[package.Id] = new(package.Manifest.Version, package.Digest, parts);
+    }
+
+    public Catalog Scan(string absolutePath)
+    {
+        lock (gate)
+        {
+            Refresh();
+            return (Catalog)store.Plugins((id, state) =>
+            {
+                var graph = new AssemblyGraph(packages, state, loaded, [], false);
+                return new Catalog(graph.Contributions.Select(p => new Contribution(p.Key, p.Port.Contract,
+                    p.Port.Page?.Title ?? p.Port.Id)).ToArray(), [..packages.Errors,
+                    ..packages.Found.Where(packages.Conflict).Select(p=>new Diagnostic("conflict",p.RelativePath))]);
+            });
+        }
+    }
+
+    public object Graph()
+    {
+        lock (gate)
+            return store.Plugins((id, state) => new AssemblyGraph(packages, state, loaded, [], false).Snapshot(id));
+    }
+
+    public object Edit(PluginEdit edit, bool preview)
+    {
+        lock (gate)
+        {
+            Refresh();
+            List<string> suspend = [];
+            var result = store.Plugins((id, state) =>
+            {
+                var upload = edit.Actions.FirstOrDefault(a => a.StageId != null);
+                var proposed = upload == null ? packages : InstallStage(edit, upload);
+                var next = new Dictionary<string, Loaded>(loaded);
+                var requested = new HashSet<Binding>();
+                var before = new AssemblyGraph(packages, state, next, [], false);
+                foreach (var a in edit.Actions)
+                {
+                    if (a.Kind is "connect" or "disconnect")
+                    {
+                        if (a.From == null || a.To == null) throw new HostError(400, "invalid_binding");
+                        var link = new Binding(a.From, a.To);
+                        if (a.Kind == "connect")
+                        {
+                            if (!requested.Add(link) || state.Manual.Contains(link)) throw new HostError(409, "duplicate");
+                            state.Detached.Remove(link);
+                            state.Manual.Add(link);
+                        }
+                        else
+                        {
+                            if (!before.Links.Contains(link) && !state.Manual.Contains(link)) throw new HostError(409, "unbound");
+                            state.Manual.Remove(link);
+                            state.Detached.Add(link);
+                        }
+                        continue;
+                    }
+                    if (a.PluginId == null) throw new HostError(400, "plugin_required");
+                    var p = proposed.Found.FirstOrDefault(p => p.Id == a.PluginId);
+                    var key = a.PluginId;
+                    if (p == null && !state.Plugins.ContainsKey(key)) throw new HostError(404, "plugin_missing");
+                    state.Plugins.TryAdd(key, new());
+                    var i = state.Plugins[key];
+                    if (a.Kind is "disable" or "revoke" or "uninstall" && a.Part == null)
+                    {
+                        i.Enabled = false;
+                        if (a.Kind != "disable") { i.TrustedDigest = null; i.Grants = []; }
+                        if (a.Kind == "uninstall") { i.InstalledDigest = null; i.InstalledVersion = null; }
+                        suspend.Add(key);
+                        if (next.TryGetValue(key, out var code)) next[key] = code with { Suspended = true };
+                        continue;
+                    }
+                    if (p == null) throw new HostError(404, "plugin_missing");
+                    if (proposed.Conflict(p)) throw new HostError(409, "conflict");
+                    if (a.Part != null)
+                    {
+                        if (!p.Manifest.Parts.Any(part => part.Id == a.Part && part.Optional)) throw new HostError(400, "optional_required");
+                        if (a.Kind == "enable") i.Disabled.Remove(a.Part);
+                        else if (a.Kind == "disable") i.Disabled.Add(a.Part);
+                        else throw new HostError(400, "invalid_action");
+                        continue;
+                    }
+                    if (a.Kind is "install" or "activate" or "trust")
+                    {
+                        if (a.Digest != p.Digest) throw new HostError(409, "digest_changed");
+                        if (a.Kind != "trust")
+                        {
+                            i.InstalledDigest = p.Digest;
+                            i.InstalledVersion = p.Manifest.Version;
+                        }
+                        if (a.Kind == "install") continue;
+                        if (i.InstalledDigest != p.Digest) throw new HostError(409, "not_installed");
+                        if (a.Grants == null || a.Grants.Except(p.Manifest.Permissions).Any()) throw new HostError(400, "invalid_grants");
+                        i.TrustedDigest = p.Digest;
+                        i.Grants = a.Grants;
+                        if (a.Kind == "trust") continue;
+                    }
+                    if (a.Kind is not ("activate" or "enable")) throw new HostError(400, "invalid_action");
+                    if (i.TrustedDigest != p.Digest || i.InstalledDigest != p.Digest) throw new HostError(403, "untrusted");
+                    i.Enabled = true;
+                }
+                var snapshot = new AssemblyGraph(proposed, state, next, requested, true).Snapshot(id);
+                if (upload != null && !preview)
+                {
+                    state.Inventory = Inventory(proposed);
+                    Directory.CreateDirectory(paths.Plugins);
+                    Packages.NoLink(paths.Plugins);
+                    Directory.Move(Folder(upload.StageId!.Value), Path.Combine(paths.Plugins, upload.PluginId!));
+                    packages = proposed;
+                }
+                return snapshot;
+            }, edit, preview);
+            if (!preview) foreach (var key in suspend) if (loaded.TryGetValue(key, out var code)) loaded[key] = code with { Suspended = true };
+            return result;
+        }
+    }
+}

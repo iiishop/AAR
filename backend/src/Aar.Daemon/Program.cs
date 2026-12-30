@@ -14,8 +14,10 @@ builder.Services.AddSingleton(sp => HostPaths.From(sp.GetRequiredService<IConfig
 builder.Services.AddSingleton<AdminSessions>();
 builder.Services.AddSingleton<HostStore>();
 builder.Services.AddSingleton<Management>();
-builder.Services.AddSingleton<IPluginCatalogProvider, EmptyCatalog>();
-builder.Services.AddSingleton<IHostPortDispatcher, UnboundDispatcher>();
+builder.Services.AddSingleton<PluginHost>();
+builder.Services.AddHostedService<PluginWatcher>();
+builder.Services.AddSingleton<IPluginCatalogProvider>(sp => sp.GetRequiredService<PluginHost>());
+builder.Services.AddSingleton<IHostPortDispatcher>(sp => sp.GetRequiredService<PluginHost>());
 builder.Services.Configure<RouteHandlerOptions>(o => o.ThrowOnBadRequest = true);
 builder.Services.ConfigureHttpJsonOptions(o =>
 {
@@ -30,11 +32,18 @@ var sessions = app.Services.GetRequiredService<AdminSessions>();
 var store = app.Services.GetRequiredService<HostStore>();
 var host = app.Services.GetRequiredService<Management>();
 host.Start();
+var plugins = app.Services.GetRequiredService<PluginHost>();
+
 
 app.UseRouting();
 app.Use(async (context, next) =>
 {
     try { await sessions.Protect(context, next); }
+    catch (CycleError error)
+    {
+        context.Response.StatusCode = 409;
+        await context.Response.WriteAsJsonAsync(new { error = "startup_cycle", cycle = error.Path });
+    }
     catch (HostError error)
     {
         context.Response.StatusCode = error.Status;
@@ -56,17 +65,26 @@ app.MapGet("/api/host/config", () => store.Read().Config ?? throw new HostError(
 app.MapPost("/api/host/config", (Save save) =>
     store.Publish("save", save, current => current with { Credentials = save.Credentials }));
 app.MapPost("/api/host/safe-mode", (Mode mode) =>
-    store.Publish("mode", mode, current => current with { SafeMode = mode.Enabled }));
+{
+    var config = store.Publish("mode", mode, current => current with { SafeMode = mode.Enabled });
+    host.Refresh();
+    return config;
+});
 app.MapPost("/api/host/recovery/restore-last-good", (Change change) =>
     store.Publish("restore", change, current => current));
 app.MapPost("/api/host/recovery/rebuild-storage", (Confirmation body) => host.Rebuild(body.Confirm));
 app.MapGet("/api/host/panels", host.Panels);
-app.MapPost("/api/host/panels/{panelId}/enable", (string panelId, Change change) => host.Toggle(panelId, true, change));
-app.MapPost("/api/host/panels/{panelId}/disable", (string panelId, Change change) => host.Toggle(panelId, false, change));
+app.MapPost("/api/host/panels/{panelId}/enable", (string panelId, Change change) => host.Toggle(Uri.UnescapeDataString(panelId), true, change));
+app.MapPost("/api/host/panels/{panelId}/disable", (string panelId, Change change) => host.Toggle(Uri.UnescapeDataString(panelId), false, change));
 app.MapGet("/api/ports/console", host.ConsolePorts);
 app.MapPost("/api/ports/query", (PortRequest body, CancellationToken ct) => host.Dispatch(false, body, ct));
 app.MapPost("/api/ports/command", (PortRequest body, CancellationToken ct) => host.Dispatch(true, body, ct));
 
+app.MapPost("/api/plugins/stage", plugins.Stage);
+app.MapDelete("/api/plugins/stage/{id:guid}", plugins.RemoveStage);
+app.MapGet("/api/plugins/graph", plugins.Graph);
+app.MapPost("/api/plugins/preflight", (PluginEdit edit) => plugins.Edit(edit, true));
+app.MapPost("/api/plugins/commit", (PluginEdit edit) => { var response = plugins.Edit(edit, false); host.Refresh(); return response; });
 var service = typeof(Program).Assembly.GetName();
 var version = service.Version!.ToString();
 

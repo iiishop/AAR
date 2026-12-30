@@ -21,7 +21,8 @@ public interface IPluginCatalogProvider
     Catalog Scan(string absolutePath);
 }
 
-public record PortRequest(string Target, string Operation, JsonElement? Payload = null);
+public record PortRequest(string Target, string Operation, JsonElement? Payload = null,
+    Guid? ExpectedSubjectId = null, long? ExpectedRevision = null, Guid? ChangeId = null);
 public record PortResponse(int Status, object Body);
 
 public interface IHostPortDispatcher

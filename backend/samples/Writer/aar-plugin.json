@@ -1,0 +1,69 @@
+{
+  "pluginId": "sample.writer",
+  "name": "Writer",
+  "version": "1.0.0",
+  "source": "AAR samples",
+  "runtime": "dotnet-assembly",
+  "assembly": "Writer.dll",
+  "permissions": [
+    "use"
+  ],
+  "parts": [
+    {
+      "id": "main",
+      "ports": [
+        {
+          "id": "edit",
+          "contract": "Manager.UI.SettingsPage",
+          "interaction": "ui-contribution",
+          "direction": "output",
+          "scope": "local",
+          "permission": "use",
+          "version": "1.0.0",
+          "page": {
+            "title": "Writer",
+            "fields": [
+              {
+                "key": "text",
+                "label": "Text",
+                "type": "text"
+              }
+            ]
+          }
+        },
+        {
+          "id": "read",
+          "contract": "Host.Management.Query",
+          "interaction": "query",
+          "direction": "input",
+          "scope": "local",
+          "permission": "use",
+          "version": "^1.0.0"
+        },
+        {
+          "id": "write",
+          "contract": "Host.Management.Command",
+          "interaction": "command",
+          "direction": "input",
+          "scope": "local",
+          "permission": "use",
+          "version": "^1.0.0"
+        },
+        {
+          "id": "changed",
+          "contract": "Sample.Changed",
+          "interaction": "event",
+          "direction": "output",
+          "scope": "local",
+          "permission": "use",
+          "version": "1.0.0"
+        }
+      ]
+    },
+    {
+      "id": "extra",
+      "optional": true,
+      "ports": []
+    }
+  ]
+}

@@ -22,4 +22,14 @@
     <ProjectReference Include="..\..\src\Aar.Daemon\Aar.Daemon.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="../../samples/*/*.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <Target Name="CopySamples" AfterTargets="Build">
+    <ItemGroup>
+      <Sample Include="../../samples/Writer/bin/$(Configuration)/$(TargetFramework)/*" Folder="Writer" />
+      <Sample Include="../../samples/Reader/bin/$(Configuration)/$(TargetFramework)/*" Folder="Reader" />
+    </ItemGroup>
+    <Copy SourceFiles="@(Sample)" DestinationFolder="$(OutDir)samples/%(Sample.Folder)" />
+  </Target>
 </Project>
