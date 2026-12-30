@@ -17,10 +17,13 @@ appsettings.*.local.json
 *.key
 *.db
 *.db-*
-*.sqlite
-*.sqlite-*
-*.sqlite3
-*.sqlite3-*
+*.sqlite*
+*.token
+.aar/
+data/
+tokens/
+token/
+*.db.*
 
 # Editors
 .vs/

@@ -1,4 +1,8 @@
-import { useEffect, useState } from 'react'
+import { Brand } from './Brand'
+import { Console } from './Console'
+import { request, Rejection, type Session } from './api'
+import { LockKeyhole, CircleCheck } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 
 type Health = { name: string; version: string; utcTime: string }
 type Connection = 'loading' | 'failed' | Health
@@ -8,11 +12,16 @@ async function checkHealth(signal: AbortSignal): Promise<Health> {
   if (!response.ok) throw new Error('Health check failed')
 
   const data = await response.json()
-  if (data?.status !== 'ok' ||
-      typeof data.name !== 'string' || !data.name.trim() ||
-      typeof data.version !== 'string' || !data.version.trim() ||
-      typeof data.utcTime !== 'string' || !data.utcTime.endsWith('Z') ||
-      !Number.isFinite(Date.parse(data.utcTime))) {
+  if (
+    data?.status !== 'ok' ||
+    typeof data.name !== 'string' ||
+    !data.name.trim() ||
+    typeof data.version !== 'string' ||
+    !data.version.trim() ||
+    typeof data.utcTime !== 'string' ||
+    !data.utcTime.endsWith('Z') ||
+    !Number.isFinite(Date.parse(data.utcTime))
+  ) {
     throw new Error('Invalid health response')
   }
   return data
@@ -30,10 +39,16 @@ export function App() {
       setConnection('failed')
     }, 10000)
 
-    checkHealth(controller.signal).then(
-      health => { if (!controller.signal.aborted) setConnection(health) },
-      () => { if (!controller.signal.aborted) setConnection('failed') },
-    ).finally(() => window.clearTimeout(timeout))
+    checkHealth(controller.signal)
+      .then(
+        (health) => {
+          if (!controller.signal.aborted) setConnection(health)
+        },
+        () => {
+          if (!controller.signal.aborted) setConnection('failed')
+        },
+      )
+      .finally(() => window.clearTimeout(timeout))
 
     return () => {
       window.clearTimeout(timeout)
@@ -45,30 +60,128 @@ export function App() {
     setConnection('loading')
   }
 
+  if (typeof connection !== 'object')
+    return (
+      <main className="login">
+        <section>
+          <Brand />
+          {connection === 'loading' ? (
+            <p>连接中…</p>
+          ) : (
+            <>
+              <strong className="error">连接失败</strong>
+              <p>请确认 Aar.Daemon 已启动，且代理端口与服务端口一致。</p>
+              <button onClick={retry}>重试</button>
+            </>
+          )}
+        </section>
+      </main>
+    )
+  return <Access health={connection} />
+}
+
+function Access({ health }: { health: Health }) {
+  const [session, setSession] = useState<Session>()
+  const [message, setMessage] = useState('')
+  const [busy, setBusy] = useState(true)
+  const controller = useRef(new AbortController())
+
+  function clear(reason: string) {
+    controller.current.abort()
+    setSession(undefined)
+    setMessage(reason)
+    setBusy(false)
+  }
+
+  async function authenticate(token?: string) {
+    controller.current.abort()
+    const current = (controller.current = new AbortController())
+    setBusy(true)
+    setMessage('')
+    try {
+      const result = await request<Session>(
+        token ? 'auth/login' : 'auth/session',
+        current.signal,
+        token ? { token } : undefined,
+      )
+      if (!result.csrfToken || !Number.isFinite(Date.parse(result.expiresAt))) throw new Error()
+      if (!current.signal.aborted) setSession(result)
+    } catch (error) {
+      if (!current.signal.aborted)
+        setMessage(
+          error instanceof Rejection && error.status === 401
+            ? token
+              ? '令牌无效，请重新输入。'
+              : ''
+            : '无法验证会话，请检查本地服务后重试。',
+        )
+    } finally {
+      if (!current.signal.aborted) setBusy(false)
+    }
+  }
+
+  useEffect(() => {
+    void authenticate()
+    const channel = new BroadcastChannel('aar-logout')
+    channel.onmessage = () => clear('其他窗口已退出，请重新登录。')
+    return () => {
+      controller.current.abort()
+      channel.close()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!session) return
+    const timer = window.setTimeout(
+      () => clear('会话已过期，请重新登录。'),
+      Date.parse(session.expiresAt) - Date.now(),
+    )
+    return () => window.clearTimeout(timer)
+  }, [session])
+
+  if (session)
+    return <Console key={session.expiresAt} session={session} onClear={clear} onSession={setSession} />
   return (
-    <main>
-      <h1>AAR 管理台</h1>
-      <h2>本地服务</h2>
-      <div role="status">
-        {connection === 'loading' && <p>连接中…</p>}
-        {connection === 'failed' && (
-          <>
-            <strong className="error">连接失败</strong>
-            <p>未能获取服务状态。请确认 Aar.Daemon 已启动，且代理端口与服务端口一致。</p>
-            <button onClick={retry}>重试</button>
-          </>
-        )}
-        {typeof connection === 'object' && (
-          <>
-            <strong className="success">已连接</strong>
-            <dl>
-              <dt>名称</dt><dd>{connection.name}</dd>
-              <dt>版本</dt><dd>{connection.version}</dd>
-              <dt>服务时间</dt><dd><time dateTime={connection.utcTime}>{connection.utcTime}</time></dd>
-            </dl>
-          </>
-        )}
-      </div>
+    <main className="login">
+      <section>
+        <Brand />
+        <h1>登录本地宿主</h1>
+        <p>
+          从宿主数据目录的 <code>admin.token</code> 读取令牌。若已设置 <code>AAR_ADMIN_TOKEN</code>
+          ，请使用该值。
+        </p>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            const input = event.currentTarget.elements.namedItem('token') as HTMLInputElement
+            const token = input.value
+            input.value = ''
+            if (token && !busy) void authenticate(token)
+          }}
+        >
+          <label>
+            管理令牌
+            <input type="password" name="token" autoComplete="off" disabled={busy} required />
+          </label>
+          {message && (
+            <p role="alert" className="error">
+              {message}
+            </p>
+          )}
+          <button className="primary" disabled={busy}>
+            <LockKeyhole />
+            {busy ? '验证中…' : '登录'}
+          </button>
+        </form>
+        <footer>
+          <strong className="ok">
+            <CircleCheck />
+            已连接
+          </strong>{' '}
+          {health.name} <code>{health.version}</code>
+          <time dateTime={health.utcTime}>{health.utcTime}</time>
+        </footer>
+      </section>
     </main>
   )
 }

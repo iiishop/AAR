@@ -13,6 +13,7 @@ it('retries a failed health check through the same origin', async () => {
   const request = vi.fn()
     .mockResolvedValueOnce(new Response(null, { status: 502 }))
     .mockResolvedValueOnce(Response.json(health))
+    .mockResolvedValueOnce(new Response(null, { status: 401 }))
   vi.stubGlobal('fetch', request)
   render(<App />)
   screen.getByText('连接中…')
@@ -21,7 +22,8 @@ it('retries a failed health check through the same origin', async () => {
   await screen.findByText('已连接')
   screen.getByText(health.version)
   screen.getByText(health.utcTime)
-  expect(request).toHaveBeenCalledTimes(2)
+  expect(request).toHaveBeenCalledTimes(3)
+  expect(request).toHaveBeenNthCalledWith(3, '/api/auth/session', expect.anything())
   expect(request).toHaveBeenCalledWith('/api/health', expect.anything())
 })
 
