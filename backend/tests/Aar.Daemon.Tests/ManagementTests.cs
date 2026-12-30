@@ -52,10 +52,13 @@ public class ManagementTests : IDisposable
 
     async Task<JsonNode> Get(string url = Status) => (await client.GetFromJsonAsync<JsonNode>(url))!;
 
+    Guid expectedSubjectId;
+
     async Task Authenticate(string token = Token)
     {
         var login = await Post(Login, new { token });
         client.DefaultRequestHeaders.Add(Csrf, login["csrfToken"]!.ToString());
+        expectedSubjectId = (await Get())["subjectId"]?.GetValue<Guid>() ?? Guid.Empty;
     }
 
     [Fact]
@@ -105,7 +108,7 @@ public class ManagementTests : IDisposable
         await Authenticate(token);
     }
 
-    static object Change(int revision = 0) => new { expectedRevision = revision, changeId = Guid.NewGuid() };
+    object Change(int revision = 0) => new { expectedSubjectId, expectedRevision = revision, changeId = Guid.NewGuid() };
 
     [Fact]
     public async Task PublishIsAtomicIdempotentAndRecoverable()
@@ -114,8 +117,8 @@ public class ManagementTests : IDisposable
         await Authenticate();
         var id = (await Get())["subjectId"]!.ToString();
         var reference = new { key = "test", provider = "env", referenceId = "TEST_ID", label = "demo" };
-        var edit = new { expectedRevision = 0, changeId = Guid.NewGuid(), credentials = new[] { reference } };
-        await Post(Save, new { edit.expectedRevision, edit.changeId, credentials = new[] { new { reference.key,
+        var edit = new { expectedSubjectId, expectedRevision = 0, changeId = Guid.NewGuid(), credentials = new[] { reference } };
+        await Post(Save, new { edit.expectedSubjectId, edit.expectedRevision, edit.changeId, credentials = new[] { new { reference.key,
             reference.provider, reference.referenceId, reference.label, apiKey = "forbidden" } } }, 400);
         await Post(Save, edit);
         Start();
@@ -124,14 +127,8 @@ public class ManagementTests : IDisposable
         Assert.Equal(1, (await Post(Save, edit))["revision"]!.GetValue<int>());
         var conflict = await Post(Save, edit with { changeId = Guid.NewGuid() }, 409);
         Assert.Equal("TEST_ID", conflict["current"]!["credentials"]![0]!["referenceId"]!.ToString());
-        await Post(Save, new { edit.expectedRevision, edit.changeId, credentials = Array.Empty<object>() }, 409);
-        using (var db = new SqliteConnection($"Data Source={Database};Pooling=False"))
-        {
-            db.Open();
-            using var command = db.CreateCommand();
-            command.CommandText = "UPDATE host SET payload='{}'";
-            command.ExecuteNonQuery();
-        }
+        await Post(Save, new { edit.expectedSubjectId, edit.expectedRevision, edit.changeId, credentials = Array.Empty<object>() }, 409);
+        Execute("UPDATE host SET payload='{}'");
         Start();
         await Authenticate();
         Assert.Equal("config_corrupt", (await Get())["error"]!.ToString());
@@ -197,7 +194,7 @@ public class ManagementTests : IDisposable
         await Post(panels + "/canvas/enable", Change(), 409);
         await Post(panels + "/canvas/enable", Change(1));
         Assert.True((await Get(panels))["panels"]![0]!["active"]!.GetValue<bool>());
-        await Post("/api/host/safe-mode", new { expectedRevision = 2, changeId = Guid.NewGuid(), enabled = true });
+        await Post("/api/host/safe-mode", new { expectedSubjectId, expectedRevision = 2, changeId = Guid.NewGuid(), enabled = true });
         Assert.Empty((await Get("/api/ports/console"))["contributions"]!.AsArray());
     }
 
@@ -207,7 +204,7 @@ public class ManagementTests : IDisposable
         Start();
         await Authenticate();
         var replies = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ =>
-            client.PostAsJsonAsync(Save, new { expectedRevision = 0, changeId = Guid.NewGuid(), credentials = Array.Empty<object>() })));
+            client.PostAsJsonAsync(Save, new { expectedSubjectId, expectedRevision = 0, changeId = Guid.NewGuid(), credentials = Array.Empty<object>() })));
         Assert.Single(replies, r => (int)r.StatusCode == 200);
         Assert.Equal(5, replies.Count(r => (int)r.StatusCode == 409));
     }
@@ -227,7 +224,7 @@ public class ManagementTests : IDisposable
             var status = await Get();
             Assert.Equal("storage_readonly", status["error"]!.ToString());
             Assert.Equal(Database, status["databasePath"]!.ToString());
-            await Post(Save, new { expectedRevision = 0, changeId = Guid.NewGuid(), credentials = Array.Empty<object>() }, 503);
+            await Post(Save, new { expectedSubjectId, expectedRevision = 0, changeId = Guid.NewGuid(), credentials = Array.Empty<object>() }, 503);
             await Post("/api/host/recovery/rebuild-storage", new { confirm = true }, 503);
             await Post("/api/host/recovery/restore-last-good", Change(), 503);
         }
@@ -261,7 +258,7 @@ public class ManagementTests : IDisposable
         var status = await Get();
         Assert.Equal("scan_failed", status["diagnostics"]![0]!["code"]!.ToString());
         Assert.DoesNotContain("private detail", status.ToString());
-        await Post("/api/host/safe-mode", new { expectedRevision = 0, changeId = Guid.NewGuid(), enabled = true });
+        await Post("/api/host/safe-mode", new { expectedSubjectId, expectedRevision = 0, changeId = Guid.NewGuid(), enabled = true });
         Start();
         await Authenticate();
         Assert.True((await Get(Save))["safeMode"]!.GetValue<bool>());
@@ -277,8 +274,104 @@ public class ManagementTests : IDisposable
     {
         Start();
         await Authenticate();
-        await Post(Save, new { changeId = Guid.NewGuid(), credentials = Array.Empty<object>() }, 400);
-        await Post(Save, new { expectedRevision = 0, changeId = Guid.NewGuid(), credentials = Array.Empty<object>(), password = "forbidden" }, 400);
+        await Post(Save, new { expectedRevision = 0, changeId = Guid.NewGuid(), credentials = Array.Empty<object>() }, 400);
+        await Post(Save, new { expectedSubjectId, changeId = Guid.NewGuid(), credentials = Array.Empty<object>() }, 400);
+        await Post(Save, new { expectedSubjectId, expectedRevision = 0, changeId = Guid.NewGuid(), credentials = Array.Empty<object>(), password = "forbidden" }, 400);
         Assert.Equal(0, (await Get(Save))["revision"]!.GetValue<int>());
+    }
+
+    object Edit(int revision, string value) => new
+    {
+        expectedSubjectId,
+        expectedRevision = revision,
+        changeId = Guid.NewGuid(),
+        credentials = new[] { new { key = "test", provider = "env", referenceId = value, label = "demo" } }
+    };
+
+    [Fact]
+    public async Task RebuiltSubjectRejectsStaleWindowAtSameRevision()
+    {
+        catalog = new TestCatalog();
+        Directory.CreateDirectory(Plugins);
+        Start();
+        await Authenticate();
+        var original = (await Get())["subjectId"]!.ToString();
+        await Post(Save, Edit(0, "one"));
+        await Post(Save, Edit(0, "old"), 409);
+        var draft = Edit(1, "old");
+        var toggle = Change(1);
+        var mode = new { expectedSubjectId, expectedRevision = 1, changeId = Guid.NewGuid(), enabled = true };
+
+        File.WriteAllText(Database, "broken sqlite");
+        await Post("/api/host/recovery/rebuild-storage", new { confirm = true });
+        var replacement = (await Get())["subjectId"]!.ToString();
+        Assert.NotEqual(original, replacement);
+        expectedSubjectId = Guid.Parse(replacement);
+        var published = (JsonObject)System.Text.Json.JsonSerializer.SerializeToNode(Edit(0, "new"))!;
+        await Post(Save, published);
+        published["expectedSubjectId"] = original;
+        Assert.Equal("subject_changed", (await Post(Save, published, 409))["error"]!.ToString());
+
+        foreach (var (url, body) in new (string, object)[]
+        {
+            (Save, draft), ("/api/host/safe-mode", mode),
+            ("/api/host/panels/canvas/disable", toggle), ("/api/host/panels/canvas/enable", toggle),
+            ("/api/host/recovery/restore-last-good", toggle)
+        })
+        {
+            var error = await Post(url, body, 409);
+            Assert.Equal("subject_changed", error["error"]!.ToString());
+            Assert.Null(error["current"]);
+        }
+        Start();
+        await Authenticate();
+        var status = await Get();
+        Assert.Equal(replacement, status["subjectId"]!.ToString());
+        Assert.Equal(1, status["config"]!["revision"]!.GetValue<int>());
+        Assert.Equal("new", status["config"]!["credentials"]![0]!["referenceId"]!.ToString());
+    }
+
+    object? Execute(string sql)
+    {
+        using var db = new SqliteConnection($"Data Source={Database};Pooling=False");
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = sql;
+        return command.ExecuteScalar();
+    }
+
+    [Theory]
+    [InlineData(false, 3)]
+    [InlineData(true, 2)]
+    public async Task DamagedPointerRestoresNewestValidReleaseWithoutReusingRevision(bool damageLatest, int valid)
+    {
+        Start();
+        await Authenticate();
+        var subject = (await Get())["subjectId"]!.ToString();
+        for (var i = 0; i < 3; i++) await Post(Save, Edit(i, $"ref-{i + 1}"));
+        factory!.Dispose();
+        Execute("UPDATE host SET revision=0");
+        if (damageLatest) Execute("UPDATE releases SET payload='{}' WHERE revision=3");
+        Start();
+        await Authenticate();
+        var broken = await Get();
+        Assert.Equal("config_corrupt", broken["error"]!.ToString());
+        var config = broken["config"]!;
+        await Post("/api/host/recovery/restore-last-good", Change(0), 409);
+
+        var restore = Change(config["revision"]!.GetValue<int>());
+        const string route = "/api/host/recovery/restore-last-good";
+        var result = await Post(route, restore);
+        Assert.Equal(valid, config["lastKnownGoodRevision"]!.GetValue<int>());
+        Assert.Equal(3, config["revision"]!.GetValue<int>());
+        Assert.Equal(4, result["revision"]!.GetValue<int>());
+        Start();
+        await Authenticate();
+        var recovered = await Get();
+        Assert.True(recovered["ready"]!.GetValue<bool>());
+        Assert.Equal(subject, recovered["subjectId"]!.ToString());
+        Assert.Equal($"ref-{valid}", recovered["config"]!["credentials"]![0]!["referenceId"]!.ToString());
+        Assert.Equal(4, (await Post(route, restore))["revision"]!.GetValue<int>());
+        Assert.Equal(5L, Execute("SELECT COUNT(*) FROM releases WHERE revision BETWEEN 0 AND 4"));
     }
 }

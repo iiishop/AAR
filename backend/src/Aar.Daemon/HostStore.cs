@@ -12,11 +12,11 @@ internal sealed class HostError(int status, string code, HostConfiguration? curr
     public HostConfiguration? Current => current;
 }
 
-internal record Change(long ExpectedRevision, Guid ChangeId);
-internal record Save(long ExpectedRevision, Guid ChangeId, CredentialReference[] Credentials)
-    : Change(ExpectedRevision, ChangeId);
-internal record Mode(long ExpectedRevision, Guid ChangeId, bool Enabled)
-    : Change(ExpectedRevision, ChangeId);
+internal record Change(Guid ExpectedSubjectId, long ExpectedRevision, Guid ChangeId);
+internal record Save(Guid ExpectedSubjectId, long ExpectedRevision, Guid ChangeId, CredentialReference[] Credentials)
+    : Change(ExpectedSubjectId, ExpectedRevision, ChangeId);
+internal record Mode(Guid ExpectedSubjectId, long ExpectedRevision, Guid ChangeId, bool Enabled)
+    : Change(ExpectedSubjectId, ExpectedRevision, ChangeId);
 internal record State(Guid? Id, HostConfiguration? Config, string? Error);
 
 internal sealed class HostStore(HostPaths paths)
@@ -107,27 +107,31 @@ internal sealed class HostStore(HostPaths paths)
     static State Load(SqliteConnection db, bool readOnly)
     {
         if (Sql(db, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('host','releases')") is not 2L
-            || !Guid.TryParse(Sql(db, "SELECT subject FROM host") as string, out var subject)
-            || Sql(db, "SELECT revision FROM host") is not long revision)
+            || !Guid.TryParse(Sql(db, "SELECT subject FROM host") as string, out var subject))
             return new(null, null, "storage_corrupt");
 
+        var pointer = Sql(db, "SELECT revision FROM host");
         var payload = Sql(db, "SELECT payload FROM host") as string;
-        var snapshot = Sql(db, "SELECT payload FROM releases WHERE revision=$0", revision) as string;
-        var config = Decode(snapshot, revision);
-        if (config != null && snapshot == payload)
-            return new(subject, config, readOnly ? "storage_readonly" : null);
 
-        if (config == null)
+        // The mutable host pointer can lag or be corrupt. Reserve every published revision,
+        // even if its snapshot is unreadable, and recover from the newest valid one.
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT revision,payload FROM releases ORDER BY revision DESC";
+        using var rows = cmd.ExecuteReader();
+        long? head = null;
+        while (rows.Read())
         {
-            using var cmd = db.CreateCommand();
-            cmd.CommandText = "SELECT revision,payload FROM releases WHERE revision < $r ORDER BY revision DESC";
-            cmd.Parameters.AddWithValue("$r", revision);
-            using var rows = cmd.ExecuteReader();
-            while (config == null && rows.Read())
-                config = Decode(rows.GetValue(1) as string, rows.GetInt64(0));
+            var revision = rows.GetInt64(0);
+            head ??= revision;
+            var snapshot = rows.GetValue(1) as string;
+            var config = Decode(snapshot, revision);
+            if (config == null) continue;
+
+            var healthy = pointer is long current && current == head && revision == head && payload == snapshot;
+            return new(subject, config with { Revision = head.Value },
+                readOnly ? "storage_readonly" : healthy ? null : "config_corrupt");
         }
-        return new(subject, config == null ? null : config with { Revision = revision },
-            readOnly ? "storage_readonly" : "config_corrupt");
+        return new(subject, null, readOnly ? "storage_readonly" : "config_corrupt");
     }
 
     static string Failure(Exception ex) => ex switch
@@ -192,7 +196,7 @@ internal sealed class HostStore(HostPaths paths)
     public HostConfiguration Publish(string action, Change change,
         Func<HostConfiguration, HostConfiguration> apply)
     {
-        if (change.ChangeId == Guid.Empty || change.ExpectedRevision < 0 ||
+        if (change.ExpectedSubjectId == Guid.Empty || change.ChangeId == Guid.Empty || change.ExpectedRevision < 0 ||
             change is Save save && !Valid(save.Credentials)) throw new HostError(400, "invalid_request");
         var fingerprint = Convert.ToHexString(SHA256.HashData(
             JsonSerializer.SerializeToUtf8Bytes(new { action, body = (object)change }, Json)));
@@ -208,6 +212,9 @@ internal sealed class HostStore(HostPaths paths)
                 state = Load(db, false);
                 if (state.Config is not {} current || state.Error != null && action != "restore")
                     throw new HostError(503, state.Error ?? "config_corrupt");
+                // Rebuilding storage resets revision numbers. Never replay a receipt across subjects.
+                if (state.Id != change.ExpectedSubjectId)
+                    throw new HostError(409, "subject_changed");
                 if (Sql(db, "SELECT fingerprint FROM releases WHERE change_id=$0", key) is string previous)
                 {
                     if (previous != fingerprint) throw new HostError(409, "change_id_reused", current);
