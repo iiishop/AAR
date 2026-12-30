@@ -10,7 +10,9 @@ public class HealthTests
     [Fact]
     public async Task GetHealthReturnsCurrentUtcTimeAndServiceIdentity()
     {
-        await using var factory = new WebApplicationFactory<Program>();
+        using var temp = new TempData();
+        await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
+            b.UseSetting("AAR_DATA_DIR", temp.Path));
         using var client = factory.CreateClient(new() { AllowAutoRedirect = false });
 
         var start = DateTime.UtcNow;
@@ -26,5 +28,11 @@ public class HealthTests
         var timestamp = body.GetProperty("utcTime").GetDateTime();
         Assert.Equal(DateTimeKind.Utc, timestamp.Kind);
         Assert.InRange(timestamp, start, DateTime.UtcNow);
+    }
+
+    sealed class TempData : IDisposable
+    {
+        public string Path { get; } = Directory.CreateTempSubdirectory().FullName;
+        public void Dispose() => Directory.Delete(Path, true);
     }
 }

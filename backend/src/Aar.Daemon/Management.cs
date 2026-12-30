@@ -1,0 +1,147 @@
+using Aar.Contracts;
+
+namespace Aar.Daemon;
+
+internal sealed class EmptyCatalog : IPluginCatalogProvider
+{
+    public Catalog Scan(string absolutePath) => new([], []);
+}
+
+internal sealed class UnboundDispatcher : IHostPortDispatcher
+{
+    public Task<PortResponse> DispatchAsync(string contract, PortRequest request, CancellationToken cancellation) =>
+        Task.FromResult(new PortResponse(404, new { error = "port_unbound" }));
+}
+
+internal sealed class Management(HostPaths paths, HostStore store, IPluginCatalogProvider provider,
+    IHostPortDispatcher dispatcher)
+{
+    const string PanelPort = "Manager.UI.Panel";
+    const string Query = "Host.Management.Query";
+    const string Command = "Host.Management.Command";
+    static readonly ConsolePort[] Ports = [
+        new(PanelPort, "input"), new("Manager.UI.SettingsPage", "input"),
+        new(Query, "output"), new(Command, "output")
+    ];
+
+    readonly object gate = new();
+    Catalog catalog = new([], []);
+    bool exists;
+
+    public void Start() => Scan(store.Start());
+
+    void Scan(State state)
+    {
+        exists = Directory.Exists(paths.Plugins);
+        try
+        {
+            catalog = exists ? provider.Scan(paths.Plugins) : new([], []);
+        }
+        catch (Exception)
+        {
+            catalog = new([], [new("scan_failed", "Check the plugin directory and retry.", "rescan")]);
+        }
+        if (state.Config == null) return;
+        try
+        {
+            var faults = store.PanelFaults(catalog.Contributions.Where(c => c.Contract == PanelPort).ToArray(),
+                state.Error == null);
+            var missing = faults.ExceptBy(catalog.Contributions.Select(c => c.Id), c => c.Id);
+            catalog = catalog with { Contributions = [.. catalog.Contributions, .. missing] };
+        }
+        catch (HostError error)
+        {
+            catalog = catalog with { Diagnostics = [.. catalog.Diagnostics,
+                new(error.Message, "Could not synchronize panel diagnostics.", "rescan")] };
+        }
+    }
+
+    public HostStatus Status(bool rescan = false)
+    {
+        lock (gate)
+        {
+            if (rescan) Scan(new(null, store.RequireHealthy(), null));
+            var state = store.Read();
+            List<Diagnostic> diagnostics = [.. catalog.Diagnostics];
+            if (!exists) diagnostics.Add(new("plugins_missing", "Plugin directory does not exist.", "rescan"));
+            else if (catalog.Contributions.Length == 0 && catalog.Diagnostics.Length == 0)
+                diagnostics.Add(new("plugins_empty", "No bound contributions.", "rescan"));
+            foreach (var c in catalog.Contributions.Where(c => c.Fault != null))
+                diagnostics.Add(new("panel_failed", $"{c.Id}: {c.Fault}", "rescan"));
+
+            var recovery = state.Error switch
+            {
+                "storage_readonly" => new Diagnostic(state.Error, "Restore write access to the database and its directory, then restart.", "restart"),
+                "storage_corrupt" => new Diagnostic(state.Error, "Back up and rebuild storage. This creates a new subject.", "rebuild-storage"),
+                "config_corrupt" when state.Config != null => new Diagnostic(state.Error, "Restore the last valid release.", "restore-last-good"),
+                null => null,
+                _ => new Diagnostic(state.Error, "Check storage or restore an external backup and restart.", "restart")
+            };
+            if (recovery != null) diagnostics.Insert(0, recovery);
+            return new(state.Id, state.Error == null, state.Error, paths.Database, paths.Plugins, exists,
+                state.Config, diagnostics.ToArray(), recovery == null ? ["rescan", "safe-mode", "restore-last-good"] : [recovery.Recovery!]);
+        }
+    }
+
+    static bool Enabled(HostConfiguration? config, string id) => config?.PanelOverrides.GetValueOrDefault(id, true) == true;
+
+    static bool Active(State state, Contribution c) => state.Error == null && !state.Config!.SafeMode &&
+        c.Fault == null && (c.Contract != PanelPort || Enabled(state.Config, c.Id));
+
+    public object Panels()
+    {
+        lock (gate)
+        {
+            var state = store.Read();
+            return new
+            {
+                revision = state.Config?.Revision,
+                panels = catalog.Contributions.Where(c => c.Contract == PanelPort).Select(c =>
+                    new Panel(c.Id, c.Label, Enabled(state.Config, c.Id), Active(state, c), c.Fault)).ToArray()
+            };
+        }
+    }
+
+    public HostConfiguration Toggle(string id, bool enabled, Change change)
+    {
+        lock (gate)
+        {
+            var config = store.Publish($"panel/{enabled}/{id}", change, current =>
+            {
+                if (!catalog.Contributions.Any(c => c.Contract == PanelPort && c.Id == id))
+                    throw new HostError(404, "panel_unknown");
+                current.PanelOverrides[id] = enabled;
+                return current;
+            });
+            if (enabled) Scan(store.Read());
+            return config;
+        }
+    }
+
+    public object ConsolePorts()
+    {
+        lock (gate)
+        {
+            var state = store.Read();
+            return new { ports = Ports, contributions = catalog.Contributions.Where(c => Active(state, c)).ToArray() };
+        }
+    }
+
+    public async Task<IResult> Dispatch(bool command, PortRequest request, CancellationToken cancellation)
+    {
+        if (store.RequireHealthy().SafeMode) throw new HostError(503, "safe_mode");
+        var result = await dispatcher.DispatchAsync(command ? Command : Query, request, cancellation);
+        return Results.Json(result.Body, statusCode: result.Status);
+    }
+
+    public object Rebuild(bool confirm)
+    {
+        if (!confirm) throw new HostError(400, "confirmation_required");
+        lock (gate)
+        {
+            var backupPath = store.Rebuild();
+            Scan(store.Read());
+            return new { backupPath, status = Status() };
+        }
+    }
+}
