@@ -150,6 +150,66 @@ public class PluginTests : IDisposable
         Assert.Equal(new[] { 200, 409 }, results.Select(r => (int)r.StatusCode).Order());
         Assert.True(Flag(Node(await Get(Graph), "a"), "effective"));
     }
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task SinglePortKeepsLatestSelectionAcrossPeerRecovery(bool input, bool allowAuto)
+    {
+        string peerDirection = input ? "output" : "input";
+        Write("a", Package("a", [Port("x", input ? "input" : "output", "X")]));
+        Write("b", Package("b", [Port("x", peerDirection, "X")]));
+        var c = JsonSerializer.SerializeToNode(Port("x", peerDirection, "X"))!;
+        c["autoConnect"] = allowAuto;
+        Write("c", Package("c", [c]));
+        Start();
+        await Authenticate();
+
+        const string single = "a/main/x";
+        object Link(string peer, string kind = "connect") => new
+        {
+            kind,
+            from = input ? peer : single,
+            to = input ? single : peer
+        };
+        void Selected(JsonNode graph, string peer)
+        {
+            var binding = Assert.Single(graph["bindings"]!.AsArray())!;
+            Assert.Equal(peer, binding[input ? "from" : "to"]!.ToString());
+        }
+
+        var g = await Get(Graph);
+        var activate = Edit(g, Enable(g, "a"), Enable(g, "b"), Enable(g, "c"));
+        Assert.Empty((await Post(Preview, activate))["bindings"]!.AsArray());
+        g = await Post(Commit, activate);
+        Assert.Empty(g["bindings"]!.AsArray());
+        Assert.Contains(g["gaps"]!.AsArray(), gap => gap!["port"]!.ToString() == single &&
+            gap["reason"]!.ToString() == "ambiguous");
+
+        g = await Post(Commit, Edit(g, Link("b/main/x")));
+        Selected(g, "b/main/x");
+        g = await Post(Commit, Edit(g, new { kind = "disable", pluginId = "b" }));
+        g = await Post(Commit, Edit(g, Link("c/main/x")));
+        Selected(g, "c/main/x");
+        var restore = Edit(g, new { kind = "enable", pluginId = "b" });
+        Selected(await Post(Preview, restore), "c/main/x");
+        Selected(await Post(Commit, restore), "c/main/x");
+        Start();
+        await Authenticate();
+        g = await Get(Graph);
+        Selected(g, "c/main/x");
+
+        g = await Post(Commit, Edit(g, Link("c/main/x", "disconnect")));
+        Assert.Empty(g["bindings"]!.AsArray());
+        await Post("/api/host/rescan", new { });
+        Start();
+        await Authenticate();
+        g = await Get(Graph);
+        Assert.Empty(g["bindings"]!.AsArray());
+        Selected(await Post(Commit, Edit(g, Link("b/main/x"))), "b/main/x");
+    }
+
     async Task<JsonNode> Stage(string path, string json, int status = 200)
     {
         using var form = new MultipartFormDataContent();

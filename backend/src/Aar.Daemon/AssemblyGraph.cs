@@ -88,7 +88,15 @@ internal sealed class AssemblyGraph
             if (reason == null) Connect(link);
             else if (requested.Contains(link)) throw new HostError(409, reason);
         }
+        // Once an explicit selection passes capacity checks, a dormant manual edge
+        // sharing its single slot must not reclaim it when its peer returns.
+        var selected = Links.Where(requested.Contains).SelectMany(l => new[] { l.From, l.To })
+            .Where(key => Ports[key].Port.Max == 1).ToHashSet();
+        if (selected.Count > 0)
+            state.Manual.RemoveAll(l => (selected.Contains(l.From) || selected.Contains(l.To)) && !requested.Contains(l));
+
         var options = new List<Binding>();
+        var choices = new Dictionary<string, int>();
         foreach (var output in Ports.Values.Where(p => p.Port.Direction == "output"))
             foreach (var input in Ports.Values.Where(p => p.Port.Direction == "input" && p.Port.Contract == output.Port.Contract))
             {
@@ -97,10 +105,13 @@ internal sealed class AssemblyGraph
                 var policy = state.Detached.Contains(link) ? "detached" :
                     !output.Port.AutoConnect || !input.Port.AutoConnect ? "manual_only" : null;
                 Candidates.Add(new(link.From, link.To, reason ?? policy));
-                if (reason == null && !state.Detached.Contains(link) && output.Port.AutoConnect && input.Port.AutoConnect)
-                    options.Add(link);
+                if (reason != null) continue;
+
+                // Policy controls automatic wiring, not which peers the user can select.
+                choices[link.From] = choices.GetValueOrDefault(link.From) + 1;
+                choices[link.To] = choices.GetValueOrDefault(link.To) + 1;
+                if (policy == null) options.Add(link);
             }
-        var choices = options.SelectMany(l => new[] { l.From, l.To }).CountBy(k => k).ToDictionary();
         bool Unique(string key) => Ports[key].Port.Max == null || choices[key] == 1;
         foreach (var link in options.Where(l => Unique(l.From) && Unique(l.To))) Connect(link);
 
