@@ -36,7 +36,8 @@ internal sealed class StartupDependencies
         return ordered;
     }
 
-    public HashSet<string> CyclicOwners(StartupDependencies? baseline)
+    public (HashSet<string> Owners, HashSet<Binding> Rejected) ResolveCycles(
+        HashSet<Binding> prior, HashSet<Binding> requested, HashSet<string> activatedOwners)
     {
         // Kosaraju's second pass groups mutually reachable parts. An edge
         // inside a group lies on a cycle, including single-part self-loops.
@@ -51,17 +52,22 @@ internal sealed class StartupDependencies
         }
         for (int i = order.Count - 1; i >= 0; i--) Assign(order[i], order[i]);
 
+        // Inspect the entire proposed component before dropping any link.
+        // Otherwise the first rejected edge could make the rest appear safe.
+        var activated = activatedOwners.Where(component.ContainsKey).Select(key => component[key]).ToHashSet();
         HashSet<string> cyclic = [];
+        HashSet<Binding> rejected = [];
         foreach (var edge in edges)
         {
-            if (component[edge.Owner] != component[edge.Peer]) continue;
-            // Existing faults remain isolated. Every newly formed cycle must
-            // contain at least one dependency absent from the pre-edit graph.
-            if (baseline != null && !baseline.edges.Contains(edge))
-                throw new CycleError(Witness(edge));
+            var group = component[edge.Owner];
+            if (group != component[edge.Peer]) continue;
             cyclic.Add(edge.Owner);
+            if (prior.Contains(edge.Binding)) continue;
+            if (requested.Contains(edge.Binding) || activated.Contains(group))
+                throw new CycleError(Witness(edge));
+            rejected.Add(edge.Binding);
         }
-        return cyclic;
+        return (cyclic, rejected);
     }
 
     string[] Witness(Edge edge)

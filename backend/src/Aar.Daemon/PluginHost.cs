@@ -116,6 +116,7 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
                 var proposed = upload == null ? packages : InstallStage(edit, upload);
                 var next = new Dictionary<string, Loaded>(loaded);
                 var requested = new HashSet<Binding>();
+                var activatedOwners = new HashSet<string>();
                 var before = new AssemblyGraph(packages, state, next, []);
                 foreach (var a in edit.Actions)
                 {
@@ -159,7 +160,11 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
                     if (a.Part != null)
                     {
                         if (!p.Manifest.Parts.Any(part => part.Id == a.Part && part.Optional)) throw new HostError(400, "optional_required");
-                        if (a.Kind == "enable") i.Disabled.Remove(a.Part);
+                        if (a.Kind == "enable")
+                        {
+                            i.Disabled.Remove(a.Part);
+                            activatedOwners.Add(key + "/" + a.Part);
+                        }
                         else if (a.Kind == "disable") i.Disabled.Add(a.Part);
                         else throw new HostError(400, "invalid_action");
                         continue;
@@ -175,6 +180,13 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
                         if (a.Kind == "install") continue;
                         if (i.InstalledDigest != p.Digest) throw new HostError(409, "not_installed");
                         if (a.Grants == null || a.Grants.Except(p.Manifest.Permissions).Any()) throw new HostError(400, "invalid_grants");
+                        if (a.Kind == "trust" && i.Enabled)
+                        {
+                            foreach (var part in p.Manifest.Parts.Where(part => !i.Disabled.Contains(part.Id)))
+                                if (part.Ports.Any(port => a.Grants.Contains(port.Permission) &&
+                                    (i.TrustedDigest != p.Digest || !i.Grants.Contains(port.Permission))))
+                                    activatedOwners.Add(key + "/" + part.Id);
+                        }
                         i.TrustedDigest = p.Digest;
                         i.Grants = a.Grants;
                         if (a.Kind == "trust") continue;
@@ -182,8 +194,10 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
                     if (a.Kind is not ("activate" or "enable")) throw new HostError(400, "invalid_action");
                     if (i.TrustedDigest != p.Digest || i.InstalledDigest != p.Digest) throw new HostError(403, "untrusted");
                     i.Enabled = true;
+                    foreach (var part in p.Manifest.Parts.Where(part => !i.Disabled.Contains(part.Id)))
+                        activatedOwners.Add(key + "/" + part.Id);
                 }
-                var snapshot = new AssemblyGraph(proposed, state, next, requested, before).Snapshot(id);
+                var snapshot = new AssemblyGraph(proposed, state, next, requested, activatedOwners).Snapshot(id);
                 if (upload != null && !preview)
                 {
                     state.Inventory = Inventory(proposed);

@@ -54,12 +54,13 @@ internal sealed class AssemblyGraph
     public List<Candidate> Candidates { get; } = [];
     readonly Dictionary<string, string> faults = [];
     readonly Dictionary<string, int> counts = [];
+    readonly HashSet<Binding> rejected;
     readonly Packages packages;
     readonly AssemblyState state;
     readonly Dictionary<string, Loaded> loaded;
 
     public AssemblyGraph(Packages packages, AssemblyState state, Dictionary<string, Loaded> loaded,
-        IEnumerable<Binding> requested, AssemblyGraph? baseline = null, bool planning = false)
+        HashSet<Binding> requested, HashSet<string>? activatedOwners = null, bool planning = false)
     {
         this.packages = packages;
         this.state = state;
@@ -82,7 +83,8 @@ internal sealed class AssemblyGraph
                 Add(pkg.Id, part, enabled, ready, install.Grants);
             }
         }
-        var reserved = RestoreManual(requested.ToHashSet(), planning);
+        var prior = state.Bindings.ToHashSet();
+        var reserved = RestoreManual(requested, prior);
         bool Reserved(string key) => Ports[key].Port.Max is int max &&
             counts.GetValueOrDefault(key) + reserved.GetValueOrDefault(key) >= max;
 
@@ -107,8 +109,23 @@ internal sealed class AssemblyGraph
         bool Unique(string key) => Ports[key].Port.Max == null || choices[key] == 1;
         foreach (var link in options.Where(l => Unique(l.From) && Unique(l.To))) Connect(link);
 
-        startup = new StartupDependencies(Links, Ports);
-        foreach (var owner in startup.CyclicOwners(baseline?.startup))
+        var proposal = new StartupDependencies(Links, Ports);
+        var (cyclic, blocked) = proposal.ResolveCycles(prior, requested, activatedOwners ?? []);
+        rejected = blocked;
+        var blockedPorts = EndpointCounts(rejected);
+        if (rejected.Count > 0)
+        {
+            Links.RemoveAll(rejected.Contains);
+            foreach (var (key, count) in blockedPorts) counts[key] -= count;
+            for (var i = 0; i < Candidates.Count; i++)
+            {
+                var candidate = Candidates[i];
+                if (rejected.Contains(new(candidate.From, candidate.To)))
+                    Candidates[i] = candidate with { Reason = "startup_cycle" };
+            }
+        }
+        startup = rejected.Count == 0 ? proposal : new StartupDependencies(Links, Ports);
+        foreach (var owner in cyclic)
         {
             Active.Remove(owner);
             faults[owner] = "startup_cycle";
@@ -118,6 +135,7 @@ internal sealed class AssemblyGraph
             int missing = p.Port.Min - counts.GetValueOrDefault(p.Key);
             if (missing > 0 && requested.Any(l => l.From == p.Key || l.To == p.Key)) throw new HostError(409, "minimum");
             if (missing > 0) Gaps.Add(new(p.Key, missing, !p.Allowed ? "not_authorized" :
+                blockedPorts.ContainsKey(p.Key) ? "startup_cycle" :
                 choices.GetValueOrDefault(p.Key) > 1 ? "ambiguous" : "unbound"));
         }
         // A required peer can itself be unavailable. Compute the greatest viable set,
@@ -133,14 +151,21 @@ internal sealed class AssemblyGraph
                 if (pkg.Manifest.Parts.Any(p => !p.Optional && !Active.Contains(pkg.Id + "/" + p.Id)))
                     Active.RemoveWhere(key => key.StartsWith(pkg.Id + "/", StringComparison.Ordinal));
         } while (Active.Count != before);
-        if (!planning) state.Bindings = Links.ToArray();
+        if (!planning)
+        {
+            // Only accepted links consume capacity or retire a dormant choice.
+            var active = Links.ToHashSet();
+            bool Full(string key) => Ports.TryGetValue(key, out var endpoint) && endpoint.Port.Max is int max &&
+                counts.GetValueOrDefault(key) >= max;
+            state.Manual.RemoveAll(l => !active.Contains(l) && (Full(l.From) || Full(l.To)));
+            state.Bindings = Links.ToArray();
+        }
     }
 
     // Manual choices reserve slots against automatic wiring, but an explicit new
     // selection may replace a missing peer. Only the final graph retires choices.
-    Dictionary<string, int> RestoreManual(HashSet<Binding> requested, bool planning)
+    Dictionary<string, int> RestoreManual(HashSet<Binding> requested, HashSet<Binding> priorActive)
     {
-        var priorActive = state.Bindings.ToHashSet();
         foreach (var link in state.Manual.Where(l => priorActive.Contains(l) && !requested.Contains(l)))
             if (Reason(link) == null) Connect(link);
 
@@ -161,11 +186,6 @@ internal sealed class AssemblyGraph
         foreach (var link in admitted) Connect(link);
 
         var active = Links.ToHashSet();
-        bool Full(string key) => Ports.TryGetValue(key, out var endpoint) && endpoint.Port.Max is int max &&
-            counts.GetValueOrDefault(key) >= max;
-        if (!planning)
-            state.Manual.RemoveAll(l => !active.Contains(l) && (Full(l.From) || Full(l.To)));
-
         // Evaluation priority must not reorder the snapshot when a returning
         // link becomes an incumbent on the next read.
         Links.Clear();
@@ -262,7 +282,7 @@ internal sealed class AssemblyGraph
         {
             link.From,
             link.To,
-            reason = Reason(link) ?? "ambiguous",
+            reason = rejected.Contains(link) ? "startup_cycle" : Reason(link) ?? "ambiguous",
             effective = false
         }).ToArray(),
         gaps = Gaps,
