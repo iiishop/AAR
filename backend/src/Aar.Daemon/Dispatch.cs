@@ -14,7 +14,7 @@ internal sealed partial class PluginHost
             Refresh();
             return Task.FromResult((PortResponse)store.Plugins((id, state) =>
             {
-                var graph = new AssemblyGraph(packages, state, loaded, [], false);
+                var graph = new AssemblyGraph(packages, state, loaded, []);
                 if (!graph.Ports.TryGetValue(request.Target, out var target)) throw new HostError(404, "port_unbound");
                 if (!target.Allowed) throw new HostError(403, "permission");
                 if (target.Port.Page is not { } page || !graph.Contributions.Contains(target))

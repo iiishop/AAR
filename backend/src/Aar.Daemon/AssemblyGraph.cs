@@ -59,7 +59,7 @@ internal sealed class AssemblyGraph
     readonly Dictionary<string, Loaded> loaded;
 
     public AssemblyGraph(Packages packages, AssemblyState state, Dictionary<string, Loaded> loaded,
-        IEnumerable<Binding> requested, bool validate, bool planning = false)
+        IEnumerable<Binding> requested, AssemblyGraph? baseline = null, bool planning = false)
     {
         this.packages = packages;
         this.state = state;
@@ -107,10 +107,11 @@ internal sealed class AssemblyGraph
         bool Unique(string key) => Ports[key].Port.Max == null || choices[key] == 1;
         foreach (var link in options.Where(l => Unique(l.From) && Unique(l.To))) Connect(link);
 
-        if (Cycle() is { } path)
+        startup = new StartupDependencies(Links, Ports);
+        foreach (var owner in startup.CyclicOwners(baseline?.startup))
         {
-            if (validate) throw new CycleError(path);
-            foreach (var key in path) { Active.Remove(key); faults[key] = "startup_cycle"; }
+            Active.Remove(owner);
+            faults[owner] = "startup_cycle";
         }
         foreach (var p in Ports.Values)
         {
@@ -210,57 +211,10 @@ internal sealed class AssemblyGraph
         foreach (var key in new[] { link.From, link.To }) counts[key] = counts.GetValueOrDefault(key) + 1;
     }
 
-    public IEnumerable<string> StartupOrder()
-    {
-        var visited = new HashSet<string>();
-        var order = new List<string>();
-        void Visit(string owner)
-        {
-            if (!Active.Contains(owner) || !visited.Add(owner)) return;
-            foreach (var edge in Links)
-            {
-                var a = Ports[edge.From];
-                var b = Ports[edge.To];
-                if (a.Owner == owner && a.Port.StartupDependency) Visit(b.Owner);
-                if (b.Owner == owner && b.Port.StartupDependency) Visit(a.Owner);
-            }
-            order.Add(owner.Split('/')[0]);
-        }
-        foreach (var owner in Active) Visit(owner);
-        return order.Distinct();
-    }
+    readonly StartupDependencies startup;
 
-    string[]? Cycle()
-    {
-        var edges = new Dictionary<string, List<string>>();
-        foreach (var link in Links)
-        {
-            Edge(Ports[link.From], Ports[link.To]);
-            Edge(Ports[link.To], Ports[link.From]);
-        }
-        void Edge(Endpoint a, Endpoint b)
-        {
-            if (!a.Port.StartupDependency) return;
-            edges.TryAdd(a.Owner, []);
-            edges[a.Owner].Add(b.Owner);
-        }
-        HashSet<string> done = [];
-        List<string> stack = [];
-        string[]? Visit(string key)
-        {
-            int start = stack.IndexOf(key);
-            if (start >= 0) return [.. stack.Skip(start), key];
-            if (!done.Add(key)) return null;
-            stack.Add(key);
-            foreach (var next in edges.GetValueOrDefault(key, []))
-                if (Visit(next) is { } cycle) return cycle;
-            stack.RemoveAt(stack.Count - 1);
-            return null;
-        }
-        foreach (var key in edges.Keys)
-            if (Visit(key) is { } cycle) return cycle;
-        return null;
-    }
+    public IEnumerable<string> StartupOrder() =>
+        startup.Order(Active).Select(owner => owner.Split('/')[0]).Distinct();
 
     public object Snapshot(Guid subjectId) => new
     {
@@ -304,6 +258,13 @@ internal sealed class AssemblyGraph
             };
         }).ToArray(),
         bindings = Links,
+        retainedBindings = state.Manual.Except(Links).Select(link => new
+        {
+            link.From,
+            link.To,
+            reason = Reason(link) ?? "ambiguous",
+            effective = false
+        }).ToArray(),
         gaps = Gaps,
         compatibility = Candidates,
         detached = state.Detached,

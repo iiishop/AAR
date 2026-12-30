@@ -37,7 +37,7 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
                     loaded[pair.Key] = pair.Value with { Suspended = true };
             if (startup)
             {
-                var plan = new AssemblyGraph(found, state, loaded, [], false, planning: true);
+                var plan = new AssemblyGraph(found, state, loaded, [], planning: true);
                 foreach (var key in plan.StartupOrder())
                 {
                     var p = found.Found.FirstOrDefault(p => p.Id == key && !found.Conflict(p));
@@ -49,7 +49,7 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
                 state.Inventory = inventory;
                 state.Revision++;
             }
-            _ = new AssemblyGraph(found, state, loaded, [], false);
+            _ = new AssemblyGraph(found, state, loaded, []);
             return true;
         });
         packages = found;
@@ -90,7 +90,7 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
             Refresh();
             return (Catalog)store.Plugins((id, state) =>
             {
-                var graph = new AssemblyGraph(packages, state, loaded, [], false);
+                var graph = new AssemblyGraph(packages, state, loaded, []);
                 return new Catalog(graph.Contributions.Select(p => new Contribution(p.Key, p.Port.Contract,
                     p.Port.Page?.Title ?? p.Port.Id)).ToArray(), [..packages.Errors,
                     ..packages.Found.Where(packages.Conflict).Select(p=>new Diagnostic("conflict",p.RelativePath))]);
@@ -101,7 +101,7 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
     public object Graph()
     {
         lock (gate)
-            return store.Plugins((id, state) => new AssemblyGraph(packages, state, loaded, [], false).Snapshot(id));
+            return store.Plugins((id, state) => new AssemblyGraph(packages, state, loaded, []).Snapshot(id));
     }
 
     public object Edit(PluginEdit edit, bool preview)
@@ -116,7 +116,7 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
                 var proposed = upload == null ? packages : InstallStage(edit, upload);
                 var next = new Dictionary<string, Loaded>(loaded);
                 var requested = new HashSet<Binding>();
-                var before = new AssemblyGraph(packages, state, next, [], false);
+                var before = new AssemblyGraph(packages, state, next, []);
                 foreach (var a in edit.Actions)
                 {
                     if (a.Kind is "connect" or "disconnect")
@@ -183,7 +183,7 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
                     if (i.TrustedDigest != p.Digest || i.InstalledDigest != p.Digest) throw new HostError(403, "untrusted");
                     i.Enabled = true;
                 }
-                var snapshot = new AssemblyGraph(proposed, state, next, requested, true).Snapshot(id);
+                var snapshot = new AssemblyGraph(proposed, state, next, requested, before).Snapshot(id);
                 if (upload != null && !preview)
                 {
                     state.Inventory = Inventory(proposed);

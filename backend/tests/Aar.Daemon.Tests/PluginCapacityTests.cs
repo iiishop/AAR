@@ -158,7 +158,7 @@ public partial class PluginTests
         var state = new AssemblyState { Manual = [missing, candidate], Bindings = [missing] };
         foreach (var p in found.Found)
             state.Plugins[p.Id] = new() { InstalledDigest = p.Digest, TrustedDigest = p.Digest, Enabled = true, Grants = ["use"] };
-        var plan = new AssemblyGraph(found, state, new(), [], false, planning: true);
+        var plan = new AssemblyGraph(found, state, new(), [], planning: true);
         Assert.Equal(candidate, Assert.Single(plan.Links));
         Assert.Equal(new[] { missing, candidate }, state.Manual);
         Assert.Equal(missing, Assert.Single(state.Bindings));
