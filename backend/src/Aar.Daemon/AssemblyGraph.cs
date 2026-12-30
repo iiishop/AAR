@@ -82,18 +82,9 @@ internal sealed class AssemblyGraph
                 Add(pkg.Id, part, enabled, ready, install.Grants);
             }
         }
-        foreach (var link in state.Manual)
-        {
-            var reason = Reason(link);
-            if (reason == null) Connect(link);
-            else if (requested.Contains(link)) throw new HostError(409, reason);
-        }
-        // Once an explicit selection passes capacity checks, a dormant manual edge
-        // sharing its single slot must not reclaim it when its peer returns.
-        var selected = Links.Where(requested.Contains).SelectMany(l => new[] { l.From, l.To })
-            .Where(key => Ports[key].Port.Max == 1).ToHashSet();
-        if (selected.Count > 0)
-            state.Manual.RemoveAll(l => (selected.Contains(l.From) || selected.Contains(l.To)) && !requested.Contains(l));
+        var reserved = RestoreManual(requested.ToHashSet(), planning);
+        bool Reserved(string key) => Ports[key].Port.Max is int max &&
+            counts.GetValueOrDefault(key) + reserved.GetValueOrDefault(key) >= max;
 
         var options = new List<Binding>();
         var choices = new Dictionary<string, int>();
@@ -103,7 +94,8 @@ internal sealed class AssemblyGraph
                 var link = new Binding(output.Key, input.Key);
                 var reason = Reason(link);
                 var policy = state.Detached.Contains(link) ? "detached" :
-                    !output.Port.AutoConnect || !input.Port.AutoConnect ? "manual_only" : null;
+                    !output.Port.AutoConnect || !input.Port.AutoConnect ? "manual_only" :
+                    Reserved(link.From) || Reserved(link.To) ? "reserved" : null;
                 Candidates.Add(new(link.From, link.To, reason ?? policy));
                 if (reason != null) continue;
 
@@ -140,7 +132,49 @@ internal sealed class AssemblyGraph
                 if (pkg.Manifest.Parts.Any(p => !p.Optional && !Active.Contains(pkg.Id + "/" + p.Id)))
                     Active.RemoveWhere(key => key.StartsWith(pkg.Id + "/", StringComparison.Ordinal));
         } while (Active.Count != before);
-        state.Bindings = Links.ToArray();
+        if (!planning) state.Bindings = Links.ToArray();
+    }
+
+    // Manual choices reserve slots against automatic wiring, but an explicit new
+    // selection may replace a missing peer. Only the final graph retires choices.
+    Dictionary<string, int> RestoreManual(HashSet<Binding> requested, bool planning)
+    {
+        var priorActive = state.Bindings.ToHashSet();
+        foreach (var link in state.Manual.Where(l => priorActive.Contains(l) && !requested.Contains(l)))
+            if (Reason(link) == null) Connect(link);
+
+        foreach (var link in state.Manual.Where(requested.Contains))
+        {
+            if (Reason(link) is { } reason) throw new HostError(409, reason);
+            Connect(link);
+        }
+
+        // Evaluate the whole returning cohort against the same free-space snapshot.
+        // If a port is oversubscribed, only an administrator can break the tie.
+        var returning = state.Manual.Where(l => !priorActive.Contains(l) && !requested.Contains(l)
+            && Reason(l) == null).ToArray();
+        var demand = EndpointCounts(returning);
+        bool Fits(string key) => Ports[key].Port.Max is not int max ||
+            demand[key] <= max - counts.GetValueOrDefault(key);
+        var admitted = returning.Where(l => Fits(l.From) && Fits(l.To)).ToArray();
+        foreach (var link in admitted) Connect(link);
+
+        var active = Links.ToHashSet();
+        bool Full(string key) => Ports.TryGetValue(key, out var endpoint) && endpoint.Port.Max is int max &&
+            counts.GetValueOrDefault(key) >= max;
+        if (!planning)
+            state.Manual.RemoveAll(l => !active.Contains(l) && (Full(l.From) || Full(l.To)));
+
+        // Evaluation priority must not reorder the snapshot when a returning
+        // link becomes an incumbent on the next read.
+        Links.Clear();
+        Links.AddRange(state.Manual.Where(active.Contains));
+        return EndpointCounts(state.Manual.Where(l => !active.Contains(l)));
+    }
+
+    static Dictionary<string, int> EndpointCounts(IEnumerable<Binding> links)
+    {
+        return links.SelectMany(l => new[] { l.From, l.To }).CountBy(key => key).ToDictionary();
     }
 
     static bool Trusted(Package p, Installation i) => i.InstalledDigest == p.Digest && i.TrustedDigest == p.Digest;

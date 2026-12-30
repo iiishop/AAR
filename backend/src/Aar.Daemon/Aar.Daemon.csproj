@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Aar.Daemon.Tests" />
     <ProjectReference Include="../Aar.PluginSdk/Aar.PluginSdk.csproj" />
     <PackageReference Include="Semver" Version="3.0.0" />
     <ProjectReference Include="../Aar.Contracts/Aar.Contracts.csproj" />

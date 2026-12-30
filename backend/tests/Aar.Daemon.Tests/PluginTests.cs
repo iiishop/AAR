@@ -9,7 +9,7 @@ using Microsoft.Data.Sqlite;
 
 namespace Aar.Daemon.Tests;
 
-public class PluginTests : IDisposable
+public partial class PluginTests : IDisposable
 {
     readonly string root = Directory.CreateTempSubdirectory().FullName;
     string Plugins => Path.Combine(root, "plugins");

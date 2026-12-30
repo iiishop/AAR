@@ -71,7 +71,7 @@ done
 
 沿用管理会话、回环 Origin 和写入 CSRF 校验。装配图、显式断开、回执和私有数据保存在 `host.db`，按主体隔离。图修订独立于宿主配置与画布布局。安全模式、只读或损坏时插件接口返回 503。以下路径均相对于 `/api`。
 
-1. `GET /plugins/graph` 读取 `subjectId`、`revision`、`console`、`packages`、`absent`、`bindings`、`compatibility`、`gaps`、`detached`、`diagnostics`。包内有清单、路径、摘要、安装与加载版本、授权、部件、冲突和故障。连线端点采用 `pluginId/partId/portId`。输出声明精确 SemVer，输入接受 npm 风格范围。方向、语义、交互方式和作用域必须匹配，两端须各自获权。最少连接数默认 0，最多默认不限，有限容量端存在多个候选时需手选。可通过 `autoConnect: false` 禁用自动连接。`startupDependency: true` 表示本端启动依赖对端，成环返回 409 和闭合 `cycle` 路径。
+1. `GET /plugins/graph` 读取 `subjectId`、`revision`、`console`、`packages`、`absent`、`bindings`、`compatibility`、`gaps`、`detached`、`diagnostics`。包内有清单、路径、摘要、安装与加载版本、授权、部件、冲突和故障。连线端点采用 `pluginId/partId/portId`。输出声明精确 SemVer，输入接受 npm 风格范围。方向、语义、交互方式和作用域必须匹配，两端须各自获权。最少连接数默认 0，最多默认不限，有限容量端存在多个候选时需手选。手动连接的对端暂时不可用时，宿主为它保留自动连接名额（兼容性理由为 `reserved`）。管理员仍可显式断开或选择新对端。已满额的端口会清除未恢复的旧选择。有余量时旧连接可恢复，多个旧连接同时争用不足的空位时需手选。可通过 `autoConnect: false` 禁用自动连接。`startupDependency: true` 表示本端启动依赖对端，成环返回 409 和闭合 `cycle` 路径。
 2. 拖入时 `POST /plugins/stage` 使用 multipart，每个文件的 filename 为去掉顶层文件夹后的相对路径，分隔符为 `/`。单包最多 16 MiB、256 个文件和目录项、32 层，清单最多 128 KiB。禁止链接、绝对路径、越界和重复路径。返回 `stageId`、`manifest`、`digest`、`target`、`conflict`。取消用 `DELETE /plugins/stage/{stageId}`。暂存目录为数据目录下的 `staging`，须位于插件目录之外，提交使用同文件系统目录移动。不会覆盖现有目录。进程在移动后、事务完成前退出时，先重扫核对，再按磁盘包流程安装。
 3. `POST /plugins/preflight` 和 `POST /plugins/commit` 使用相同 JSON，分别预览和提交。用图中真实值替换下列示意值。暂存安装仅支持一个 `install` 或 `activate` 动作，并额外传入 `stageId`。磁盘包可批量操作。
 

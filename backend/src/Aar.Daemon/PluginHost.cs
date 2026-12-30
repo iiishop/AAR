@@ -125,14 +125,16 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
                         var link = new Binding(a.From, a.To);
                         if (a.Kind == "connect")
                         {
-                            if (!requested.Add(link) || state.Manual.Contains(link)) throw new HostError(409, "duplicate");
+                            if (!requested.Add(link) || before.Links.Contains(link)) throw new HostError(409, "duplicate");
                             state.Detached.Remove(link);
+                            state.Manual.Remove(link);
                             state.Manual.Add(link);
                         }
                         else
                         {
                             if (!before.Links.Contains(link) && !state.Manual.Contains(link)) throw new HostError(409, "unbound");
                             state.Manual.Remove(link);
+                            requested.Remove(link);
                             state.Detached.Add(link);
                         }
                         continue;
