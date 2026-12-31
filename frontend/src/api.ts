@@ -1,3 +1,4 @@
+import type { Contribution, Graph, Layout } from './graph'
 export type Session = { csrfToken: string; expiresAt: string }
 export type Credential = { key: string; provider: string; referenceId: string; label: string }
 export type Config = {
@@ -19,6 +20,9 @@ export type Status = {
   recoveryActions: string[]
 }
 export type Panel = {
+  reason?: string
+  pluginId?: string
+  renderer?: string
   panelId: string
   label: string
   enabled: boolean
@@ -27,14 +31,15 @@ export type Panel = {
 }
 export type Ports = {
   ports: { contract: string; direction: string; min: number; max: number | null }[]
-  contributions: { id: string; contract: string; label: string; fault: string | null }[]
+  contributions: Contribution[]
 }
 
 export class Rejection extends Error {
   constructor(
     readonly status: number,
     code: string,
-    readonly current?: Config,
+    readonly current?: Config | Layout,
+    readonly cycle?: string[],
   ) {
     super(code)
   }
@@ -45,18 +50,22 @@ export async function request<T>(
   signal: AbortSignal,
   body?: object,
   csrf?: string,
+  remove = false,
 ): Promise<T> {
   const response = await fetch('/api/' + path, {
     signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
     cache: 'no-store',
     redirect: 'error',
-    method: body ? 'POST' : 'GET',
-    headers: body ? { 'Content-Type': 'application/json', ...(csrf && { 'X-Aar-Csrf': csrf }) } : {},
-    body: JSON.stringify(body),
+    method: remove ? 'DELETE' : body ? 'POST' : 'GET',
+    headers: {
+      ...(body && !(body instanceof FormData) && { 'Content-Type': 'application/json' }),
+      ...(csrf && { 'X-Aar-Csrf': csrf }),
+    },
+    body: body instanceof FormData ? body : JSON.stringify(body),
   })
   if (!response.ok) {
     const error = await response.json().catch(() => null)
-    throw new Rejection(response.status, error?.error, error?.current)
+    throw new Rejection(response.status, error?.error, error?.current, error?.cycle)
   }
   return response.json()
 }
@@ -68,11 +77,18 @@ export async function snapshot(signal: AbortSignal) {
     if (error instanceof Rejection && error.status === 401) throw error
     return null
   }
-  const [ports, result] = await Promise.all([
+  const [ports, result, graph, layout] = await Promise.all([
     request<Ports>('ports/console', signal).catch(optional),
     request<{ revision: number | null; panels: Panel[] }>('host/panels', signal).catch(optional),
+    request<Graph>('plugins/graph', signal).catch(optional),
+    request<Layout>('canvas/layout', signal).catch(optional),
   ])
+  if (
+    (graph && graph.subjectId !== status.subjectId) ||
+    (layout && layout.subjectId !== status.subjectId)
+  )
+    throw new Rejection(409, 'subject_changed')
   const panels = result && result.revision === (status.config?.revision ?? null) ? result.panels : null
-  return { status, ports: result && !panels ? null : ports, panels }
+  return { status, graph, layout, ports: result && !panels ? null : ports, panels }
 }
 export type Snapshot = Awaited<ReturnType<typeof snapshot>>

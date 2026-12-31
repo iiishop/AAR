@@ -48,6 +48,22 @@ npm run dev
 - **配置损坏**时确认“恢复上次可用配置”，将最新有效快照发布为新修订。没有有效快照时停机并从外部备份恢复。
 - **存储只读**时按页面路径恢复数据库文件和父目录的写权限，再重启宿主。数据库损坏时优先停机并从外部备份恢复。仅在接受新主体和空配置时确认“备份并重建数据库”，记录页面返回的损坏库备份路径。
 
+## 插件画布与宿主恢复
+
+构建会把 [插件画布](backend/plugins/official/manager/canvas/aar-plugin.json) 和 [宿主状态](backend/plugins/official/manager/status/aar-plugin.json) 复制到输出目录的 `plugins/official/manager/`。新主体首次启动只为无冲突且整包摘要与内嵌版本匹配的预装包建立默认信任、启用与连接。自定义空目录可以启动空宿主。已有主体不会因重启重新授权，升级后可从右上角「宿主恢复」核对磁盘包并授权启用。
+
+- 拖动画布空白处平移，滚轮缩放，拖动节点标题区调整位置。目录可按名称、ID、路径搜索，选中后点「查看详情」检查版本、部件与授权。端口方向、版本与占用数可在悬停或聚焦时查看。实心表示有绑定，是否生效还取决于部件和必需连接。
+- 从任一端拉线，或用 Tab 聚焦端口后按 Enter 或空格选两端。虚线是草稿，左栏列出预检影响。确认后以回读为准，Esc 可取消未提交操作。选线或打开详情可以断开或改接。改接在同一批中断旧线并接新线。暂不可用的手动连接可在「保留的选择」释放。
+- 点「保存布局」只保存节点和视口。遇到其他窗口修改时，默认采用宿主的坐标，可以勾选本地更改合并后再保存。装配冲突则须按最新图重新预检和确认。断线后先重新连接核对，结果不明时请先查看宿主状态和磁盘目录。
+- 导航来自有效的 `GET /api/ports/console` 贡献。前端只使用内置画布、宿主状态、纯文本声明式面板与设置表单，不执行包脚本。画布停用或断开后从「宿主恢复」恢复插件画布。撤权或摘要变化时先核对来源和权限。若有必需缺口，还需在画布补齐连接。
+
+### 试用两份声明式样例
+
+1. 把 [RelayPanel](backend/samples/RelayPanel) 整个目录复制到实际扫描位置的 `local/examples/` 下。自动发现后从目录定位「变更中继」，查看详情并核对安装与授权。选择「安装并授权启用」，核对摘要并勾选 `use` 后确认。此时面板已绑定，缺少必需的 `Sample.Changed` 输入。
+2. 将 [NoteSettings](backend/samples/NoteSettings) 文件夹拖入画布，也可以点「选择文件夹」。不支持文件夹读取的浏览器可用「手动放入目录」查看目标位置，复制后重新扫描。暂存默认仅安装，取消会请求清理，重复 ID 或目标目录冲突不能覆盖原包。核对后授权启用，事件和查询、保存通路自动连接，「变更中继」出现。
+3. 把笔记节点的 `Manager.UI.SettingsPage` 输出连到管理台的同名输入，确认后打开「笔记设置」。第一次还没有数据。填写内容、数量和启用状态并保存，重启同一宿主重新登录可回读。断开页面线会撤下入口并清除页面草稿，其他连接仍保留。重新接通可读取之前保存的值。
+4. 保存前会回查已有值，并使用装配修订提交。检测到变化时按字段比较后选择宿主值或保留草稿再保存。设置内容没有独立修订号，两个窗口在同一装配修订下同时通过回查仍可能相互覆盖。未保存内容仅在页面内存中，退出、会话失效或刷新会丢失。
+
 ## 插件目录与 SDK
 
 构建方案后，将 `backend/samples/Writer/bin/Debug/net10.0` 和 `backend/samples/Reader/bin/Debug/net10.0` 各自的**内容**复制到两个独立目录，例如 `plugins/local/examples/writer/`、`plugins/official/reader/`。请从仓库根目录执行以下 Bash 示例，再启动宿主。
@@ -78,7 +94,7 @@ done
    画布可从 `compatibility` 和未满足最小连接数的 `gaps` 读取 `startup_cycle`。被拒的候选不进入 `bindings`。若原来的手动选择因启动环无法恢复，`retainedBindings` 会标明 `reason: "startup_cycle"` 和 `effective: false`。
    画布从 `retainedBindings` 读取暂未连通的手动选择。例如移走 C 并重启后，图中可能出现 `{"from":"c/main/x","to":"a/main/x","reason":"port_missing","effective":false}`。这条记录不计入 `bindings` 或可用路由。`reason` 说明端口缺失、权限不足或候选竞争等原因。`compatibility` 中的 `reserved` 仅说明其他候选不能自动占位。要释放选择，将该记录的 `from` 和 `to` 原样填入 `{"kind":"disconnect","from":"c/main/x","to":"a/main/x"}`，按第 3 步预检并提交。释放后重读图，核对替代候选是否已接通。
 
-2. 拖入时 `POST /plugins/stage` 使用 multipart，每个文件的 filename 为去掉顶层文件夹后的相对路径，分隔符为 `/`。单包最多 16 MiB、256 个文件和目录项、32 层，清单最多 128 KiB。禁止链接、绝对路径、越界和重复路径。返回 `stageId`、`manifest`、`digest`、`target`、`conflict`。取消用 `DELETE /plugins/stage/{stageId}`。暂存目录为数据目录下的 `staging`，须位于插件目录之外，提交使用同文件系统目录移动。不会覆盖现有目录。进程在移动后、事务完成前退出时，先重扫核对，再按磁盘包流程安装。
+2. 拖入时 `POST /plugins/stage` 使用 multipart，每个文件的 filename 为去掉顶层文件夹后的相对路径，分隔符为 `/`。单包最多 16 MiB、256 个文件和目录项、32 层，清单最多 128 KiB。禁止链接、绝对路径、越界和重复路径。返回 `stageId`、`manifest`、`digest`、`target`、`targetPath`、`conflict`。取消用 `DELETE /plugins/stage/{stageId}`。暂存目录为数据目录下的 `staging`，须位于插件目录之外，提交使用同文件系统目录移动。不会覆盖现有目录。进程在移动后、事务完成前退出时，先重扫核对，再按磁盘包流程安装。
 3. `POST /plugins/preflight` 和 `POST /plugins/commit` 使用相同 JSON，分别预览和提交。用图中真实值替换下列示意值。暂存安装仅支持一个 `install` 或 `activate` 动作，并额外传入 `stageId`。磁盘包可批量操作。
 
 ```json
@@ -95,7 +111,8 @@ done
 
 `activate` 合并了 `install`（附 digest）、`trust`（附 digest 和 grants）、`enable`。还可 `disable`、`revoke`、`uninstall`，保留私有数据和磁盘包。启停可附可选部件 `part`。连线动作如 `{"kind":"disconnect","from":"sample.writer/main/changed","to":"sample.reader/main/updates"}`，改用 `connect` 可显式恢复。每次新提交使用新 UUID，响应丢失时以相同请求重试。主体、修订或回执冲突返回 409，请重读图再决定。预检和失败提交不发布新装配。
 
-4. 两个程序集显示 `pendingRestart` 时重启并重新登录。通过 `GET /ports/console` 获取当前有效贡献。向 `POST /ports/query` 发送 `{"target":"sample.reader/main/view","operation":"get"}`，首次连接返回 `status: no_data`。向 `POST /ports/command` 发送 `{"target":"sample.writer/main/edit","operation":"save","payload":{"text":"hello"}}`，再查 Reader 可读到 hello。断开事件连线后再保存，Reader 保留旧值。设置保存可同时附上上述三个并发字段以启用幂等回执，校验当前装配修订，保存本身不推进装配修订。非法字段返回 400，无权返回 403，未绑定返回 404，处理故障返回 503。
+4. `GET /canvas/layout` 返回主体、独立修订、`nodes` 坐标字典与 `viewport`（x、y、zoom）。`POST /canvas/layout` 整份提交 nodes、viewport 和 expectedSubjectId、expectedRevision、changeId。修订冲突返回 409 与 current，不能直接覆盖。
+5. 两个程序集显示 `pendingRestart` 时重启并重新登录。通过 `GET /ports/console` 获取当前有效贡献。向 `POST /ports/query` 发送 `{"target":"sample.reader/main/view","operation":"get"}`，首次连接返回 `status: no_data`。向 `POST /ports/command` 发送 `{"target":"sample.writer/main/edit","operation":"save","payload":{"text":"hello"}}`，再查 Reader 可读到 hello。断开事件连线后再保存，Reader 保留旧值。设置保存可同时附上上述三个并发字段以启用幂等回执，校验当前装配修订，保存本身不推进装配修订。非法字段返回 400，无权返回 403，未绑定返回 404，处理故障返回 503。
 
 ## 测试与构建
 

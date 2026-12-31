@@ -189,3 +189,109 @@ it('isolates a draft when refresh finds another subject at the same revision', a
   expect(screen.queryByText('保留草稿并更新基准')).toBeNull()
   await screen.findByText(/主体已变更/)
 })
+
+const page = { title: '笔记', fields: [{ key: 'text', type: 'text', label: '内容', required: true }] }
+const target = 'notes/main/edit'
+function settings(post: (path: string, options: RequestInit) => Promise<Response>) {
+  const data = mount(post)
+  data['ports/console'] = {
+    ports: [],
+    contributions: [
+      { id: target, contract: 'Manager.UI.SettingsPage', label: '笔记', pluginId: 'notes', page },
+    ],
+  }
+  data['plugins/graph'] = {
+    revision: 1,
+    subjectId: 'subject',
+    gaps: [],
+    packages: [{ manifest: { pluginId: 'notes', parts: [] }, digest: '1' }],
+    console: { pluginId: 'host.console', parts: [] },
+    bindings: ['query', 'command'].map((k) => ({
+      from: 'host.console/management/' + k,
+      to: 'notes/main/' + k,
+    })),
+  }
+  return data
+}
+it('invalidates a page and its late query after another window disconnects', async () => {
+  let done!: (r: Response) => void
+  const post = vi.fn(() => new Promise<Response>((r) => (done = r)))
+  const data = settings(post)
+  fireEvent.click(await screen.findByRole('link', { name: '笔记' }))
+  await waitFor(() => expect(post).toHaveBeenCalled())
+  data['ports/console'] = { ports: [], contributions: [] }
+  fireEvent.focus(window)
+  await screen.findByText('此设置页已不可用')
+  await act(async () => done(Response.json({ status: 'ok', values: { text: 'expired' } })))
+  expect(screen.queryByDisplayValue('expired')).toBeNull()
+  location.hash = ''
+})
+it('serializes settings commands, keeps the 409 draft and clears protected fields on 401', async () => {
+  let writes = 0
+  let remote = '原值'
+  const data = settings(async (path) => {
+    if (path.endsWith('query')) return Response.json({ status: 'ok', values: { text: remote } })
+    writes++
+    if (writes === 1) {
+      remote = '其他窗口'
+      Object.assign(data['plugins/graph'] as object, { revision: 2 })
+      return Response.json({ error: 'revision_conflict' }, { status: 409 })
+    }
+    return new Response(null, { status: 401 })
+  })
+  fireEvent.click(await screen.findByRole('link', { name: '笔记' }))
+  fireEvent.change(await screen.findByDisplayValue('原值'), { target: { value: '未保存' } })
+  const save = screen.getByText('保存设置')
+  fireEvent.click(save)
+  fireEvent.click(save)
+  await screen.findByText('其他窗口')
+  expect(writes).toBe(1)
+  screen.getByDisplayValue('未保存')
+  fireEvent.click(screen.getByText('保留我的草稿'))
+  fireEvent.click(screen.getByText('保存设置'))
+  await screen.findByLabelText('管理令牌')
+  expect(screen.queryByDisplayValue('未保存')).toBeNull()
+  location.hash = ''
+})
+it('locks writes on offline, requires readback, then clears cached inputs on access loss', async () => {
+  const post = vi.fn(async () => Response.json({ status: 'ok', values: { text: '宿主值' } }))
+  const data = settings(post)
+  fireEvent.click(await screen.findByRole('link', { name: '笔记' }))
+  fireEvent.change(await screen.findByDisplayValue('宿主值'), { target: { value: '本地草稿' } })
+  fireEvent(window, new Event('offline'))
+  await screen.findByText(/已断线/)
+  expect((screen.getByText('保存设置') as HTMLButtonElement).disabled).toBe(true)
+  fireEvent.click(screen.getByText('重新连接'))
+  await waitFor(() => expect((screen.getByText('保存设置') as HTMLButtonElement).disabled).toBe(false))
+  screen.getByDisplayValue('本地草稿')
+  data['ports/console'] = { ports: [], contributions: [] }
+  fireEvent.focus(window)
+  await screen.findByText('此设置页已不可用')
+  expect(screen.queryByDisplayValue('本地草稿')).toBeNull()
+  location.hash = ''
+})
+it('renders declarative text literally and isolates unknown renderers', async () => {
+  const data = mount(vi.fn())
+  const contract = 'Manager.UI.Panel'
+  data['ports/console'] = {
+    ports: [],
+    contributions: [
+      {
+        id: 'one/main/state',
+        label: '面板一',
+        contract,
+        renderer: 'declarative',
+        panel: { sections: [{ title: '标题', text: '<button>untrusted</button>' }] },
+      },
+      { id: 'two/main/state', label: '面板二', contract, renderer: 'unknown' },
+    ],
+  }
+  fireEvent.click(await screen.findByRole('link', { name: '面板一' }))
+  await screen.findByText('<button>untrusted</button>')
+  expect(screen.queryByRole('button', { name: 'untrusted' })).toBeNull()
+  fireEvent.click(screen.getByRole('link', { name: '面板二' }))
+  await screen.findByText(/此渲染器不可用/)
+  fireEvent.click(screen.getByRole('link', { name: '宿主恢复' }))
+  await screen.findByDisplayValue('初始')
+  location.hash = ''
+})

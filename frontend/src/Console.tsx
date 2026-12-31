@@ -1,295 +1,255 @@
-import {
-  CircleCheck,
-  CirclePause,
-  FolderSearch,
-  Info,
-  LogOut,
-  PanelsTopLeft,
-  RefreshCw,
-  RotateCcw,
-  ScanSearch,
-  ShieldCheck,
-  TriangleAlert,
-  Unplug,
-  Waypoints,
-} from 'lucide-react'
+import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
+import { LogOut, ShieldCheck } from 'lucide-react'
 import { Brand } from './Brand'
-import { Credentials } from './Credentials'
-import { useHost, type Access } from './useHost'
-import type { Ports } from './api'
+import { Recovery } from './Recovery'
+import { useHost, type Access, type Host } from './useHost'
+import { Settings } from './Settings'
+import { useLayout } from './Layout'
+import { setting, type Contribution, type Graph } from './graph'
 
-const help: Record<string, string> = {
-  plugins_missing: '插件目录不存在。创建目录后可重新扫描，空宿主可正常运行。',
-  plugins_empty: '未发现可用插件。添加插件后可重新扫描。',
-  scan_failed: '扫描失败，请检查插件目录后重新扫描。',
-  storage_readonly: '存储只读。请恢复数据库文件和父目录的写权限，然后重启宿主。',
-  storage_corrupt: '数据库已损坏。可从外部备份恢复并重启，或备份损坏库后重建。',
-  storage_unavailable: '存储不可用。请检查路径和权限，或从外部备份恢复后重启。',
-  config_corrupt: '配置已损坏。请恢复上次可用配置，若无有效快照，请从外部备份恢复后重启。',
-  config_unavailable: '配置不可用。请检查存储或从外部备份恢复后重启。',
+const Canvas = lazy(() => import('./Canvas').then((m) => ({ default: m.Canvas })))
+class Boundary extends Component<{ children: ReactNode }> {
+  state = { failed: false }
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+  render() {
+    return this.state.failed ? (
+      <main className="wrap">
+        <aside role="alert">面板加载失败，请打开宿主恢复。</aside>
+      </main>
+    ) : (
+      this.props.children
+    )
+  }
 }
-
+const href = (id: string) => '#/' + encodeURIComponent(id)
+const rank = (c: Contribution) =>
+  c.contract === setting ? 3 : c.renderer === 'plugin-canvas' ? 0 : c.renderer === 'host-status' ? 1 : 2
+function Navigation({ items, route }: { items: Contribution[]; route: string }) {
+  const visible = items.slice(0, 4)
+  const active = items.find((x) => href(x.id) === route)
+  if (active && !visible.includes(active)) visible[3] = active
+  function link(c: Contribution) {
+    const label = c.label + (items.some((x) => x !== c && x.label === c.label) ? ' · ' + c.pluginId : '')
+    return (
+      <a
+        key={c.id}
+        href={href(c.id)}
+        title={label}
+        aria-current={route === href(c.id) ? 'page' : undefined}
+      >
+        {label}
+      </a>
+    )
+  }
+  return (
+    <nav>
+      {visible.map(link)}
+      {items.length > 4 && (
+        <details key={route}>
+          <summary>更多</summary>
+          <div>{items.filter((x) => !visible.includes(x)).map(link)}</div>
+        </details>
+      )}
+    </nav>
+  )
+}
+function Panel({ item }: { item: Contribution }) {
+  const panel = item.panel
+  return (
+    <main className="wrap">
+      <h1 className="heading">{item.label}</h1>
+      {item.renderer && item.renderer !== 'declarative' ? (
+        <aside role="alert">此渲染器不可用，请更新受信任的管理台。</aside>
+      ) : (
+        <>
+          {panel?.description && <p>{panel.description}</p>}
+          {panel?.sections?.map((s, i) => (
+            <section key={i}>
+              <h2>{s.title}</h2>
+              <p>{s.text}</p>
+            </section>
+          ))}
+          {!panel?.description && !panel?.sections?.length && <section>此面板暂未提供内容</section>}
+        </>
+      )}
+    </main>
+  )
+}
 export function Console(access: Access) {
-  const { view, busy, stale, message, backup, run, publish } = useHost(access)
-  const status = view?.status
-  const config = status?.config
-  const locked = busy || stale
-  const can = (action: string) => !locked && status?.recoveryActions.includes(action)
+  const host = useHost(access)
+  return <Shell key={host.view?.status.subjectId} host={host} />
+}
+function Shell({ host }: { host: Host }) {
+  const [hash, setHash] = useState(location.hash)
+  const [checking, setChecking] = useState(false)
+  const [focus, setFocus] = useState<string>()
+  const g = host.view?.graph
+  const items = (host.view?.ports?.contributions ?? [])
+    .filter(
+      (c) =>
+        c.contract === 'Manager.UI.Panel' ||
+        (c.contract === setting &&
+          c.page &&
+          g?.packages.some((p) => !p.conflict && p.manifest.pluginId === c.pluginId)),
+    )
+    .sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id))
+  const canvas = items.find((c) => rank(c) === 0)
+  const route = hash || (canvas ? href(canvas.id) : '#recovery')
+  const current = items.find((c) => href(c.id) === route)
+  const showCanvas = !!(current && rank(current) === 0 && g)
+  const showHost =
+    route === '#recovery' || (current && rank(current) === 1) || !host.view || (!g && !current)
+  const open = (id: string) => {
+    location.hash = href(id)
+  }
+  useEffect(() => {
+    let generation = 0
+    const change = async () => {
+      const ticket = ++generation
+      setHash(location.hash)
+      setChecking(true)
+      await host.refresh()
+      if (ticket === generation) setChecking(false)
+    }
+    const guard = (e: BeforeUnloadEvent) => {
+      if (document.querySelector('[data-dirty=true]')) e.preventDefault()
+    }
+    window.addEventListener('hashchange', change)
+    window.addEventListener('beforeunload', guard)
+    return () => {
+      window.removeEventListener('hashchange', change)
+      window.removeEventListener('beforeunload', guard)
+    }
+  }, [])
+  useEffect(() => {
+    if (!showCanvas) setFocus(undefined)
+    if (
+      !checking &&
+      host.view &&
+      !current &&
+      hash.startsWith('#/') &&
+      host.view.panels?.some((p) => href(p.panelId) === hash && p.renderer === 'plugin-canvas')
+    )
+      location.replace('#recovery')
+  }, [showCanvas, hash, checking])
   return (
     <>
-      <header>
-        <div className="line wrap">
-          <Brand />
-          <nav>
-            <a href="#host">宿主概览</a>
-            <a href="#panels">面板恢复</a>
-            {config && <a href="#credentials">凭据引用</a>}
-            <a href="#ports">管理端口</a>
-          </nav>
-          <button disabled={busy} onClick={() => run('auth/logout', {})}>
-            <LogOut />
-            退出登录
+      <header className="line">
+        <Brand />
+        <Navigation route={route} items={items} />
+        <a
+          className="restore"
+          href="#recovery"
+          aria-current={route === '#recovery' ? 'page' : undefined}
+        >
+          <ShieldCheck />
+          宿主恢复
+        </a>
+        <button
+          disabled={host.busy}
+          className="plain"
+          onClick={() => {
+            if (
+              !document.querySelector('[data-dirty=true]') ||
+              confirm('退出会丢弃未保存的草稿，确定退出？')
+            )
+              void host.run('auth/logout', {})
+          }}
+        >
+          <LogOut />
+          退出登录
+        </button>
+      </header>
+      {host.stale && (
+        <div className="actions warn global" role="alert">
+          已断线，数据可能过期 · 最后确认 {host.checked.toLocaleString()}
+          <button disabled={host.busy} onClick={() => host.run()}>
+            重新连接
           </button>
         </div>
-      </header>
-      <main className="wrap" id="host">
-        <div className="line heading">
-          <h1>本地宿主</h1>
-          <div className="actions">
-            <button disabled={busy} onClick={() => run()}>
-              <RefreshCw />
-              刷新状态
-            </button>
-            <button className="primary" disabled={!can('rescan')} onClick={() => run('host/rescan', {})}>
-              <ScanSearch />
-              重新扫描
-            </button>
-          </div>
-        </div>
-        <div className="notice" role="status">
-          {busy ? '正在同步宿主状态…' : message}
-        </div>
-        {backup && (
-          <p>
-            损坏库已备份至 <code>{backup}</code>
-          </p>
-        )}
-        {view && status && (
-          <>
-            <section className="overview">
-              <div className="line">
-                <h2>
-                  <FolderSearch />
-                  运行状态
-                </h2>
-                <strong className={status.ready && !stale ? 'ok' : 'error'}>
-                  {status.ready && !stale ? (
-                    <>
-                      <CircleCheck />
-                      宿主就绪
-                    </>
-                  ) : (
-                    <>
-                      <TriangleAlert />
-                      {stale ? '状态待核对' : '宿主降级'}
-                    </>
-                  )}
-                </strong>
-              </div>
-              <dl>
-                <dt>扫描位置</dt>
-                <dd>
-                  <code>{status.pluginsPath}</code> ·{' '}
-                  {status.pluginsDirectoryExists ? '目录存在' : '目录不存在'}
-                </dd>
-                <dt>数据库</dt>
-                <dd>
-                  <code>{status.databasePath}</code>
-                </dd>
-                <dt>主体 ID</dt>
-                <dd>
-                  <code>{status.subjectId ?? '不可用'}</code>
-                </dd>
-              </dl>
-              {status.diagnostics.map(({ code, message }, index) => (
-                <div className={'diagnostic ' + (code.startsWith('plugins_') ? '' : 'warn')} key={index}>
-                  {code.startsWith('plugins_') ? <Info /> : <TriangleAlert />}
-                  {help[code] ?? message}
-                </div>
-              ))}
-              {config?.safeMode && (
-                <div className="diagnostic warn">
-                  <ShieldCheck />
-                  安全模式已开启，退出安全模式后才能加载插件。
-                </div>
-              )}
-              {status.error === 'storage_corrupt' && can('rebuild-storage') && (
-                <button
-                  className="error"
-                  onClick={() => {
-                    if (confirm('将备份损坏库，创建新主体和空配置。原有数据不会自动导入。确定重建？'))
-                      void run('host/recovery/rebuild-storage', { confirm: true })
-                  }}
-                >
-                  备份并重建数据库
-                </button>
-              )}
-            </section>
-            <div className="split" id="panels">
-              <section>
-                <h2>
-                  <PanelsTopLeft />
-                  面板恢复
-                </h2>
-                {!view.panels ? (
-                  <p>面板状态待核对，请刷新状态。</p>
-                ) : !view.panels.length ? (
-                  <div className="empty">
-                    <Unplug />
-                    未发现面板
-                  </div>
-                ) : (
-                  view.panels.map((panel) => {
-                    const path = 'panels/' + encodeURIComponent(panel.panelId)
-                    return (
-                      <article key={panel.panelId}>
-                        <div className="line">
-                          <b>{panel.label}</b>
-                          {panel.fault ? (
-                            <strong className="error">
-                              <TriangleAlert />
-                              加载失败
-                            </strong>
-                          ) : panel.active ? (
-                            <strong className="ok">
-                              <CircleCheck />
-                              已加载
-                            </strong>
-                          ) : (
-                            <strong>
-                              <CirclePause />
-                              {panel.enabled ? '未加载' : '已停用'}
-                            </strong>
-                          )}
-                        </div>
-                        <code>{panel.panelId}</code>
-                        {panel.fault && <p className="error">{panel.fault}</p>}
-                        <div className="actions">
-                          {!panel.active && (
-                            <button
-                              disabled={locked || !status.ready}
-                              onClick={() => publish(path + '/enable')}
-                            >
-                              {panel.enabled ? '重试加载' : '启用'}
-                            </button>
-                          )}
-                          {panel.enabled && (
-                            <button
-                              disabled={locked || !status.ready}
-                              onClick={() => publish(path + '/disable')}
-                            >
-                              停用
-                            </button>
-                          )}
-                        </div>
-                      </article>
-                    )
-                  })
-                )}
-                <p>可在这里直接启用或停用面板，无需打开画布。</p>
-              </section>
-              <section>
-                <h2>
-                  <ShieldCheck />
-                  配置恢复
-                </h2>
-                <p>
-                  当前修订 <b>{config?.revision ?? '—'}</b>　 上次可用{' '}
-                  <b>{config?.lastKnownGoodRevision ?? '—'}</b>
-                </p>
-                <div className="actions">
-                  <button
-                    disabled={!can('safe-mode')}
-                    onClick={() => publish('safe-mode', { enabled: !config?.safeMode })}
-                  >
-                    {config?.safeMode ? '退出' : '开启'}安全模式
-                  </button>
-                  <button
-                    disabled={!can('restore-last-good') || config?.lastKnownGoodRevision == null}
-                    onClick={() => {
-                      if (confirm('将上次可用配置重新发布为新修订，确定恢复？'))
-                        void publish('recovery/restore-last-good')
-                    }}
-                  >
-                    <RotateCcw />
-                    恢复上次可用配置
-                  </button>
-                </div>
-                <p>安全模式会暂停所有插件贡献，保留宿主管理入口。</p>
-              </section>
-            </div>
-            {config && (
-              <Credentials
-                key={status.subjectId}
-                config={config}
-                locked={locked || !status.ready}
-                save={(credentials, accepted) => publish('config', { credentials }, accepted)}
-              />
-            )}
-            <PortList data={view.ports} />
-          </>
-        )}
-      </main>
+      )}
+      {showHost || (!!current && !g && rank(current) !== 2) ? (
+        <Recovery title={current?.label ?? '宿主恢复'} host={host} open={open} />
+      ) : !current ? (
+        <main className="wrap">
+          <h1 className="heading">此设置页已不可用</h1>
+          <p>入口可能已断开、停用或撤权。请检查插件连接或打开宿主恢复。</p>
+        </main>
+      ) : rank(current) === 2 ? (
+        <Panel item={current} />
+      ) : null}
+      {g && (
+        <Workspace
+          graph={g}
+          items={items}
+          host={host}
+          current={checking && current?.contract === setting ? undefined : current}
+          focus={focus}
+          open={open}
+          inspect={(id) => {
+            setFocus(id)
+            if (canvas) open(canvas.id)
+            else location.hash = 'recovery'
+          }}
+        />
+      )}
     </>
   )
 }
-
-function PortList({ data }: { data: Ports | null }) {
+function Workspace({
+  host,
+  graph,
+  items,
+  current,
+  focus,
+  open,
+  inspect,
+}: {
+  host: Host
+  graph: Graph
+  items: Contribution[]
+  current?: Contribution
+  focus?: string
+  open: (id: string) => void
+  inspect: (id: string) => void
+}) {
+  const layout = useLayout(host)
   return (
-    <section id="ports">
-      <h2>
-        <Waypoints />
-        管理端口
-      </h2>
-      {!data ? (
-        <p>端口状态待核对，请刷新状态。</p>
-      ) : (
-        <table>
-          <thead>
-            <tr>
-              <th>方向</th>
-              <th>契约</th>
-              <th>数量范围</th>
-              <th>当前贡献</th>
-            </tr>
-          </thead>
-          <tbody>
-            {data.ports.map((port) => {
-              const bound = data.contributions.filter((item) => item.contract === port.contract)
-              return (
-                <tr key={port.contract}>
-                  <td>{port.direction === 'input' ? '输入' : '输出'}</td>
-                  <td>
-                    <code>{port.contract}</code>
-                  </td>
-                  <td>
-                    {port.min} – {port.max ?? '不限'}
-                  </td>
-                  <td>
-                    {bound.length
-                      ? bound.map((item) => (
-                          <div key={item.id}>
-                            {item.label} · {item.id} {item.fault}
-                          </div>
-                        ))
-                      : '未绑定'}
-                  </td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
+    <>
+      <span hidden data-dirty={layout.dirty} />
+      {current && rank(current) === 0 && (
+        <Boundary key={current.id}>
+          <Suspense fallback={<div className="empty">加载画布…</div>}>
+            <Canvas
+              title={current.label}
+              focus={focus}
+              g={graph}
+              layout={layout}
+              host={host}
+              open={open}
+            />
+          </Suspense>
+        </Boundary>
       )}
-    </section>
+      {items
+        .filter((x) => x.contract === setting)
+        .map((item) => {
+          const pkg = graph.packages.find((p) => p.manifest.pluginId === item.pluginId && !p.conflict)
+          if (!pkg) return null
+          return (
+            <Boundary key={JSON.stringify([item.id, pkg.digest, item.page])}>
+              <Settings
+                item={item}
+                host={host}
+                graph={graph}
+                active={current === item}
+                inspect={() => inspect(item.pluginId)}
+              />
+            </Boundary>
+          )
+        })}
+    </>
   )
 }
