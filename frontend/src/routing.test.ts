@@ -81,3 +81,58 @@ it('moves the junction with the port and removes it when only one binding remain
   expect(branch).toBe(path)
   expect(routeWires(boxes, moved, links).get(key)).toEqual(together)
 })
+
+it.each([40, 46.25, 50, 55])(
+  'leaves a separate lane for the short panel branch in a %i unit gap',
+  (gap) => {
+    const host = 320 + gap
+    const nodes = [
+      { x: 0, y: 0, width: 320, height: 188 },
+      { x: 0, y: 260, width: 320, height: 140 },
+      { x: 496, y: 388, width: 320, height: 140 },
+      { x: host, y: 32, width: 352, height: 284 },
+    ]
+    const terminals = [
+      { key: 'relay', x: 328, y: 104 },
+      { key: 'canvas', x: 328, y: 364 },
+      { key: 'status', x: 824, y: 492 },
+      { key: 'panels', x: host - 8, y: 136 },
+    ]
+    const bindings = terminals.slice(0, 3).map(({ key }) => ({ from: key, to: 'panels' }))
+    const routes = routeWires(nodes, terminals, bindings)
+    const [relay, canvas, status] = bindings.map((l) => routes.get(linkId(l))!)
+    expect(relay.join).toEqual(status.join)
+    expect(relay.join).toEqual(canvas.join)
+    const [a, b] = relay.points
+    expect(a.y).toBeLessThan(b.y)
+    for (const other of [status, canvas]) {
+      for (let i = 1; i < other.points.length; i++) {
+        const p = other.points[i - 1],
+          q = other.points[i]
+        if (p.x === q.x && Math.min(p.y, q.y) < b.y && Math.max(p.y, q.y) > a.y)
+          expect(Math.abs(p.x - a.x)).toBeGreaterThan(7.5)
+      }
+    }
+    expect(relay.short).toBe(true)
+    expect(status.short).toBe(false)
+  },
+)
+
+it.each([true, false])('shares successive runs only up to the next turn (outgoing %s)', (outgoing) => {
+  const side = outgoing ? 1 : -1
+  const home = { key: 'home', x: 0, y: 170 }
+  const others = [300, 800, 1300].map((y, i) => ({ key: String(i), x: -500 * side, y }))
+  const wires = others.map((t) => (outgoing ? { from: 'home', to: t.key } : { from: t.key, to: 'home' }))
+  const nodes = [
+    { x: outgoing ? -320 : 0, y: 0, width: 320, height: 200 },
+    ...others.map((t) => ({ x: outgoing ? t.x : t.x - 320, y: t.y - 100, width: 320, height: 180 })),
+  ]
+  const routes = routeWires(nodes, [home, ...others], wires)
+  const [a, b, c] = wires.map((w) => routes.get(linkId(w))!)
+  const tips = [a, b, c].map((r) => (outgoing ? r.lead : r.tail)?.at(-1))
+  expect(tips[0]).toBeDefined()
+  expect(tips[0]!.x).toEqual(tips[1]!.x)
+  expect(tips[1]!.y - tips[0]!.y).toBeGreaterThanOrEqual(17)
+  expect(tips[1]).toEqual(tips[2])
+  expect(b.points).not.toEqual(c.points)
+})

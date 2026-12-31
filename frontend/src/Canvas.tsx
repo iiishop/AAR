@@ -381,7 +381,10 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
             : '#818cf8'
     return {
       id: linkId(l),
-      zIndex: focusedWire === linkId(l) ? 3 : emphasize || pulse === linkId(l) ? 1 : 0,
+      // A crossing can consume the entire hit target of a short branch.
+      // Draw its stroke and interaction area above the longer through lanes.
+      zIndex:
+        focusedWire === linkId(l) ? 3 : route?.short ? 2 : emphasize || pulse === linkId(l) ? 1 : 0,
       ariaLabel:
         (change
           ? { added: '拟新增', removed: '拟断开', activated: '将生效', inactive: '将失效' }[change] + ' '

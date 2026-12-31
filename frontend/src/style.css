@@ -842,7 +842,7 @@ dialog .stack {
 dialog .preview {
   margin-top: 16px;
 }
-.dragging:after {
+.work.dragging::after {
   content: '松开以检查一个插件文件夹';
   position: absolute;
   inset: 16px;
@@ -887,6 +887,10 @@ dialog .preview {
 .route {
   font-size: 16px;
   font-weight: 500;
+}
+/* Branch priority must not lift edges above the port drag targets. */
+.board .react-flow__edges {
+  isolation: isolate;
 }
 .react-flow__edge:focus-visible {
   outline: none;

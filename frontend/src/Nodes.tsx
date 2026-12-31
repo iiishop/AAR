@@ -165,9 +165,9 @@ export function Wire(props: EdgeProps) {
   const source = { x, y },
     target = { x: u, y: v }
   const [fallback, mx, my] = getSmoothStepPath(props)
-  const { path, branch } = route
+  const { path, branch, lead, tail } = route
     ? wirePaths(source, target, route)
-    : { path: fallback, branch: fallback }
+    : { path: fallback, branch: fallback, lead: null, tail: null }
   const marker = points?.[0] ?? { x: mx, y: my }
   const trunkColor = data?.change ? '#656ae1' : style?.stroke
   return (
@@ -193,14 +193,15 @@ export function Wire(props: EdgeProps) {
       />
       {/* A shared segment has no unique binding. Only the branch receives pointer events. */}
       {[
-        { port: source, hub: fork, name: 'fork' },
-        { port: target, hub: join, name: 'join' },
+        { port: source, hub: fork, name: 'fork', trunk: lead, tip: route?.lead?.at(-1) },
+        { port: target, hub: join, name: 'join', trunk: tail, tip: route?.tail?.at(-1) },
       ].map(
-        ({ port, hub, name }) =>
+        ({ port, hub, name, trunk, tip }) =>
           hub && (
             <g key={name} opacity={style?.opacity} pointerEvents="none" className={name}>
               <line x1={port.x} y1={port.y} x2={hub.x} y2={hub.y} stroke={trunkColor} strokeWidth={5} />
-              <circle cx={hub.x} cy={hub.y} r={5.5} fill={trunkColor} />
+              {trunk && <path d={'M' + trunk} fill="none" stroke={trunkColor} strokeWidth={5} />}
+              <circle cx={tip?.x ?? hub.x} cy={tip?.y ?? hub.y} r={5.5} fill={trunkColor} />
             </g>
           ),
       )}
