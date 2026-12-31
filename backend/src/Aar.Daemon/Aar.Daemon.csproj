@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <Content Include="../../plugins/official/manager/**/aar-plugin.json" LinkBase="plugins/official/manager" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="PluginUi.js" LogicalName="PluginUi.js" />
     <EmbeddedResource Include="../../plugins/official/manager/canvas/aar-plugin.json" LogicalName="official.manager.canvas" />
     <EmbeddedResource Include="../../plugins/official/manager/status/aar-plugin.json" LogicalName="official.manager.status" />
     <InternalsVisibleTo Include="Aar.Daemon.Tests" />

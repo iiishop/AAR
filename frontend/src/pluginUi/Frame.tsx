@@ -1,0 +1,120 @@
+import { useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
+import { Rejection } from '../api'
+import type { AarPluginUiContext, FrameMessage, HostMessage } from './contract'
+import type { Launch } from './Launch'
+import { dispatch, type Controls } from './rpc'
+
+type Props = {
+  launch: Launch
+  context: AarPluginUiContext
+  controls?: Controls
+  inspect: () => void
+}
+export function Frame(props: Props) {
+  const frame = useRef<HTMLIFrameElement>(null)
+  const current = useRef(props)
+  const channel = useRef<MessagePort | null>(null)
+  const [height, resize] = useState(96)
+  const {
+    launch: { ticket },
+    context,
+  } = props
+  function send(message: HostMessage) {
+    channel.current?.postMessage(message)
+  }
+  useLayoutEffect(() => {
+    const previous = current.current.context
+    current.current = props
+    if (JSON.stringify(previous) === JSON.stringify(context)) return
+    send({ type: 'aar:event', event: { type: 'context-update', context } })
+    if (context.settings)
+      send({ type: 'aar:event', event: { type: 'settings-state', state: context.settings } })
+  })
+  useLayoutEffect(() => {
+    const controller = new AbortController()
+    const signal = controller.signal
+    const fail = () => current.current.launch.fail()
+    const timer = setTimeout(fail, 15000)
+    async function receive({ data }: MessageEvent<FrameMessage>) {
+      if (signal.aborted) return
+      const { launch, context, controls, inspect } = current.current
+      switch (data?.type) {
+        case 'aar:mounted':
+          clearTimeout(timer)
+          break
+        case 'aar:error':
+          fail()
+          break
+        case 'aar:resize':
+          if (Number.isFinite(data.height)) resize(Math.min(4096, Math.max(48, data.height)))
+          break
+        case 'aar:shortcut':
+          if (data.key === 'save') void controls?.save()
+          break
+        case 'aar:rpc': {
+          const { id } = data
+          if (typeof id !== 'string' || !id || id.length > 128) return
+          try {
+            // Commit keystrokes before processing a following save or patch.
+            const result = await flushSync(() =>
+              dispatch(data, context, launch, signal, inspect, controls),
+            )
+            if (!signal.aborted) send({ type: 'aar:rpcResult', id, ok: true, result })
+          } catch (error) {
+            if (!signal.aborted)
+              send({
+                type: 'aar:rpcResult',
+                id,
+                ok: false,
+                error: error instanceof Rejection ? error.message : 'invalid_request',
+              })
+          }
+        }
+      }
+    }
+    function ready(event: MessageEvent) {
+      const child = frame.current?.contentWindow
+      if (
+        !child ||
+        event.source !== child ||
+        event.origin !== 'null' ||
+        event.data?.type !== 'aar:ready' ||
+        event.data.launchId !== ticket.launchId ||
+        channel.current
+      )
+        return
+      const { port1, port2 } = new MessageChannel()
+      channel.current = port1
+      port1.onmessage = receive
+      child.postMessage(
+        {
+          type: 'aar:init',
+          launchId: ticket.launchId,
+          context: current.current.context,
+        } satisfies HostMessage,
+        '*',
+        [port2],
+      )
+    }
+    window.addEventListener('message', ready)
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+      window.removeEventListener('message', ready)
+      send({ type: 'aar:event', event: { type: 'dispose' } })
+      channel.current?.close()
+      channel.current = null
+    }
+  }, [ticket])
+  return (
+    <iframe
+      ref={frame}
+      sandbox="allow-scripts allow-forms"
+      referrerPolicy="no-referrer"
+      title={context.label}
+      src={ticket.entryUrl}
+      style={{ display: 'block', width: '100%', height, border: 0 }}
+    />
+  )
+}

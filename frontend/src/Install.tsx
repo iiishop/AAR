@@ -340,6 +340,11 @@ export function Installer({
                     )}
                     {(intent === 'activate' || intent === 'trust') && groups.length > 0 && (
                       <div className="grantList">
+                        {groups.some((g) => g.key === 'ui.execute') && (
+                          <aside>
+                            界面脚本可读取页面输入并调用已授权的端口。仅信任来源可靠的包。未授权时无法打开自定义界面。
+                          </aside>
+                        )}
                         {groups.map(({ key, label, combined, items, name }) => {
                           const status = delta(key)
                           return (

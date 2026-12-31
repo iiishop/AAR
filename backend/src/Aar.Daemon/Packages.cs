@@ -115,7 +115,7 @@ internal sealed class Packages
         var manifest = JsonSerializer.Deserialize<PluginManifest>(files[ManifestName], Json)
             ?? throw new HostError(400, "invalid_manifest");
         snapshot = files;
-        Validate(manifest);
+        Validate(manifest, files);
         Require(manifest.Runtime != "declarative" || !files.Keys.Any(f => f.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)),
             "unexpected_assembly");
         foreach (var file in manifest.Files ?? [])
@@ -157,7 +157,7 @@ internal sealed class Packages
         return Convert.ToHexString(hash.GetHashAndReset());
     }
 
-    static void Validate(PluginManifest m)
+    static void Validate(PluginManifest m, IReadOnlyDictionary<string, byte[]> files)
     {
         static bool Id(string s) => !string.IsNullOrWhiteSpace(s) && s.Length <= 96 &&
             char.IsAsciiLetterOrDigit(s[0]) && s.All(c => char.IsAsciiLetterOrDigit(c) || "._-".Contains(c));
@@ -185,10 +185,28 @@ internal sealed class Packages
                     static bool Plain(string text, int max) => !string.IsNullOrWhiteSpace(text) && text.Length <= max &&
                         !text.Any(char.IsControl) && text.IndexOfAny(['<', '>', ':', '\\']) < 0 && !text.Contains("//");
                     Require(p.Contract == "Manager.UI.Panel" && p.Direction == "output" && p.Interaction == "ui-contribution"
-                        && panel.Renderer is "declarative" or "plugin-canvas" or "host-status"
+                        && (panel.Ui == null ? panel.Renderer is "declarative" or "plugin-canvas" or "host-status"
+                            : panel.Renderer == "plugin-ui")
                         && Plain(panel.Title, 96) && (panel.Description == null || Plain(panel.Description, 512))
                         && (panel.Sections == null || panel.Sections.Length <= 16 &&
                             panel.Sections.All(s => s != null && Plain(s.Title, 96) && Plain(s.Text, 2048))));
+                }
+                if (p.Bundle() is { } ui)
+                {
+                    Require(p.Direction == "output" && p.Interaction == "ui-contribution" &&
+                        m.Permissions.Contains(PluginPermissions.ExecuteUi) && ui.Styles is null or { Length: <= 16 });
+                    if (ui.Root != null) CheckPath(ui.Root);
+                    void Asset(string path, bool style)
+                    {
+                        Require(!string.IsNullOrWhiteSpace(path));
+                        CheckPath(path);
+                        Require(style ? Path.GetExtension(path) == ".css" : Path.GetExtension(path) is ".js" or ".mjs");
+                        Require(!UiAssets.Reserved(path));
+                        var key = ui.Root == null ? path : ui.Root + "/" + path;
+                        Require(files.TryGetValue(key, out var bytes) && bytes.Length > 0, "incomplete_package");
+                    }
+                    Asset(ui.Entry, false);
+                    foreach (var style in ui.Styles ?? []) Asset(style, true);
                 }
                 if (p.Page is { } page)
                     Require(p.Contract == "Manager.UI.SettingsPage" && !string.IsNullOrWhiteSpace(page.Title)

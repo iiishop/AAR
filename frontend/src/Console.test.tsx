@@ -214,6 +214,7 @@ function settings(post: (path: string, options: RequestInit) => Promise<Response
     gaps: [],
     packages: [
       {
+        relativePath: 'notes',
         manifest: { pluginId: 'notes', parts: [] },
         digest: '1',
         parts: [{ id: 'main', effective: true }],
@@ -855,3 +856,171 @@ it.each([false, true])(
     location.hash = ''
   },
 )
+
+it('mounts a granted package panel in an opaque sandbox and releases it on exit', async () => {
+  const target = 'unknown/p/show'
+  const launchToken = 'A'.repeat(64)
+  const entryUrl = '/api/plugin-ui/' + launchToken + '/__aar_host__.html'
+  const post = vi.fn().mockResolvedValue(
+    Response.json({
+      target,
+      launchToken,
+      entryUrl,
+      launchId: 'B'.repeat(64),
+      kind: 'panel',
+      digest: 'abc',
+    }),
+  )
+  location.hash = '#/' + encodeURIComponent(target)
+  const data = mount(post)
+  data['plugins/graph'] = {
+    subjectId: 'subject',
+    revision: 2,
+    bindings: [],
+    console: { pluginId: 'host.console', parts: [] },
+    packages: [
+      {
+        manifest: { pluginId: 'unknown', parts: [] },
+        digest: 'abc',
+        trusted: true,
+        effective: true,
+        grants: ['ui.execute'],
+      },
+    ],
+  }
+  data['ports/console'] = {
+    contributions: [
+      {
+        id: target,
+        pluginId: 'unknown',
+        label: '独立控件',
+        contract: 'Manager.UI.Panel',
+        renderer: 'plugin-ui',
+        panel: { ui: { entry: 'demo.js' } },
+      },
+    ],
+  }
+  const frame = await waitFor(() => {
+    const el = document.querySelector('iframe')!
+    expect(el).toBeTruthy()
+    return el
+  })
+  expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-forms')
+  expect(frame.getAttribute('referrerpolicy')).toBe('no-referrer')
+  expect(frame.getAttribute('src')).toBe(entryUrl)
+  expect(post.mock.calls[0][0]).toBe('/api/ports/ui-launch')
+  const send = vi.spyOn((frame as HTMLIFrameElement).contentWindow!, 'postMessage')
+  for (const origin of ['https://example.org', 'null']) {
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin,
+        source: (frame as HTMLIFrameElement).contentWindow,
+        data: { type: 'aar:ready', launchId: origin === 'null' ? 'wrong' : 'B'.repeat(64) },
+      }),
+    )
+  }
+  expect(send).not.toHaveBeenCalled()
+  const fetch = vi.spyOn(globalThis, 'fetch')
+  cleanup()
+  expect(fetch).toHaveBeenCalledWith(
+    '/api/ports/ui-launch/' + launchToken,
+    expect.objectContaining({ method: 'DELETE' }),
+  )
+  fetch.mockRestore()
+  location.hash = ''
+})
+
+it('renews an expired UI ticket without replaying a save or losing rapid edits', async () => {
+  let launches = 0,
+    writes = 0
+  const data = settings(async (path, options) => {
+    const body = JSON.parse(String(options.body))
+    if (path === '/api/ports/ui-launch') {
+      const launchToken = String(++launches).repeat(64)
+      return Response.json({
+        target,
+        kind: 'settings',
+        digest: '1',
+        launchId: launchToken,
+        launchToken,
+        entryUrl: '/api/plugin-ui/' + launchToken + '/__aar_host__.html',
+      })
+    }
+    expect(path).toBe('/api/ports/ui-call')
+    if (body.operation === 'get')
+      return Response.json({ status: 'no_data', settingsRevision: 0, values: null })
+    writes++
+    expect(body).toMatchObject({
+      contract: 'Host.Management.Command',
+      payload: { text: 'ab' },
+      expectedSettingsRevision: 0,
+    })
+    return Response.json({ error: 'ui_launch_invalid' }, { status: 401 })
+  })
+  const graph = data['plugins/graph'] as { packages: object[] }
+  Object.assign(graph.packages[0], { trusted: true, effective: true, grants: ['ui.execute'] })
+  const catalog = data['ports/console'] as { contributions: { page: object }[] }
+  catalog.contributions[0].page = { ...page, ui: { entry: 'edit.js' } }
+  await openSettings()
+  async function connect(n: number) {
+    const id = String(n).repeat(64)
+    const child = await waitFor(() => {
+      const frame = document.querySelector('iframe')!
+      expect(frame.src).toContain(id)
+      return frame.contentWindow!
+    })
+    const send = vi.spyOn(child, 'postMessage').mockImplementation(() => {})
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: child,
+        origin: 'null',
+        data: { type: 'aar:ready', launchId: id },
+      }),
+    )
+    const [init, , ports] = send.mock.calls[0] as unknown as [
+      { context: { settings: { values: object } } },
+      string,
+      MessagePort[],
+    ]
+    expect(JSON.stringify(init)).not.toContain('csrfToken')
+    return { port: ports[0], init }
+  }
+  const { port } = await connect(1)
+  for (const [method, params] of [
+    ['ports.query', { operation: 'get', targetPort: 'other/main/edit' }],
+    ['ports.command', { operation: 'save' }],
+    ['settings.setField', { key: 'unknown', value: true }],
+    ['navigation.logout', {}],
+  ]) {
+    const rejected = new Promise((resolve) => {
+      port.onmessage = ({ data }) => {
+        if (data.id === method) resolve(data)
+      }
+    })
+    port.postMessage({ type: 'aar:rpc', id: method, method, params })
+    expect(await rejected).toMatchObject({ ok: false, error: 'invalid_request' })
+  }
+  await act(async () => {
+    for (const value of ['a', 'ab'])
+      port.postMessage({
+        type: 'aar:rpc',
+        id: value,
+        method: 'settings.setField',
+        params: { key: 'text', value },
+      })
+    port.postMessage({ type: 'aar:shortcut', key: 'save' })
+    port.postMessage({ type: 'aar:shortcut', key: 'save' })
+    await new Promise<void>((resolve) => {
+      port.onmessage = ({ data }) => {
+        if (data.id === 'ab') resolve()
+      }
+    })
+  })
+  const next = await connect(2)
+  expect(next.init.context.settings.values).toEqual({ text: 'ab' })
+  expect(writes).toBe(1)
+  expect(document.querySelector('[data-dirty=true]')).toBeTruthy()
+  port.close()
+  next.port.close()
+  location.hash = ''
+})

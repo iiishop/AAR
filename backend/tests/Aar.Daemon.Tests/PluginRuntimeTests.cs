@@ -29,7 +29,7 @@ public partial class PluginTests
     readonly ConcurrentDictionary<string, IPluginContext> contexts = new();
     static readonly TimeSpan Limit = TimeSpan.FromSeconds(4);
 
-    async Task StartRuntime(bool broken = false)
+    async Task StartRuntime(bool broken = false, bool panel = false)
     {
         // Each copy of the test assembly runs in its own load context. Share only SDK/BCL types.
         AppDomain.CurrentDomain.SetData(nameof(RuntimeProbe), (Action<string, IPluginContext, Task<PortResult>?>)((step, context, work) =>
@@ -46,7 +46,16 @@ public partial class PluginTests
                 new("read", "input", "Host.Management.Query", "1.0.0", "query", "local", "use"),
                 new("write", "input", "Host.Management.Command", "1.0.0", "command", "local", "use")
             ] : id == "b" ? [new("x", "input", "Test.Call", "1.0.0", "query", "local", "use")] : [];
-            var manifest = new PluginManifest(id, id, "1.0.0", "local", "dotnet-assembly", ["use"],
+            string[] permissions = ["use"];
+            if (panel && id == "a")
+            {
+                permissions = ["use", PluginPermissions.ExecuteUi];
+                ports = [.. ports, new("view", "output", "Manager.UI.Panel", "1.0.0", "ui-contribution", "local",
+                    "use", Panel: new("View", "plugin-ui", Ui: new("view.js")))];
+                Directory.CreateDirectory(Path.Combine(Plugins, id));
+                File.WriteAllText(Path.Combine(Plugins, id, "view.js"), "export function mount() {}");
+            }
+            var manifest = new PluginManifest(id, id, "1.0.0", "local", "dotnet-assembly", permissions,
                 [new("probe", ports, Optional: true)], Assembly: "probe.dll");
             Write(id, JsonSerializer.Serialize(manifest, JsonSerializerOptions.Web));
             File.Copy(typeof(RuntimeProbe).Assembly.Location, Path.Combine(Plugins, id, "probe.dll"));
@@ -56,7 +65,10 @@ public partial class PluginTests
         Start();
         await Authenticate();
         var graph = await Get(Graph);
-        await Apply(graph, ids.Select(id => Enable(graph, id)).ToArray());
+        await Apply(graph, ids.Select(id => panel && id == "a"
+            ? new { kind = "activate", pluginId = id, digest = Node(graph, id)["digest"]!.ToString(),
+                grants = new[] { "use", PluginPermissions.ExecuteUi } }
+            : Enable(graph, id)).ToArray());
         try { Start(); }
         finally { AppDomain.CurrentDomain.SetData(nameof(RuntimeProbe), null); }
         await Authenticate();
@@ -294,6 +306,26 @@ public partial class PluginTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => handlers.Last().WaitAsync(Limit));
         Assert.Contains("late rejected b", trace);
         Assert.Equal([1, 2], frames.Items.Select(x => x.GetInt32()));
+    }
+
+    [Fact]
+    public async Task RuntimePanelCallsBoundPortsOutsideLocks()
+    {
+        await StartRuntime(panel: true);
+        var launchToken = await LaunchUi("a/probe/view");
+        object Command(string operation) => new { launchToken, contract = "Host.Management.Command",
+            targetPort = "a/probe/write", operation };
+        await Post(Call, UiGet(launchToken, "b/probe/x"), 403);
+        await Post(Call, UiGet(launchToken, "a/probe/write"), 404);
+        Assert.Equal("host.console/management/command", (await Post(Call, Command("run"))).ToString());
+        var pending = Post(Call, Command("wait"), 503);
+        Assert.True(SpinWait.SpinUntil(() => trace.Contains("waiting a"), Limit));
+        var query = await Post(Call, UiGet(launchToken, "a/probe/read")).WaitAsync(Limit);
+        Assert.Equal("host.console/management/query", query.ToString());
+        await Apply(await Get(Graph), new { kind = "disconnect",
+            from = "host.console/management/command", to = "a/probe/write" });
+        Assert.Equal("port_unavailable", (await pending.WaitAsync(Limit))["error"]!.ToString());
+        await Post(Call, Command("run"), 404);
     }
 
     [Fact]

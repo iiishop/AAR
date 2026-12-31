@@ -238,6 +238,7 @@ internal sealed partial class HostStore(HostPaths paths)
                 Sql(db, "INSERT INTO releases VALUES($0,$1,$2,$3)", revision, payload, key, fingerprint);
                 Sql(db, "UPDATE host SET revision=$0,payload=$1", revision, payload);
                 tx.Commit();
+                RevokeDisabledUi(next);
                 return next;
             }
             catch (JsonException) { throw new HostError(503, "assembly_corrupt"); }
@@ -263,6 +264,7 @@ internal sealed partial class HostStore(HostPaths paths)
                     if (File.Exists(path + suffix)) File.Move(path + suffix, backup + suffix);
                 File.Move(replacement, path, true);
                 RequireHealthy();
+                UiLaunches.Clear();
                 return backup;
             }
             catch (Exception ex) when (StorageFailure(ex)) { throw new HostError(503, Failure(ex)); }

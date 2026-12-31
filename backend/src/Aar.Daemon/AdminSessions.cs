@@ -18,7 +18,11 @@ internal sealed class AdminSessions
     const UnixFileMode Private = UnixFileMode.UserRead | UnixFileMode.UserWrite;
     readonly Dictionary<string, Session> sessions = new();
     readonly byte[]? secret;
-    internal record Session(string CsrfToken, DateTimeOffset ExpiresAt);
+    internal record Session(string CsrfToken, DateTimeOffset ExpiresAt)
+    {
+        internal volatile bool Revoked;
+        internal bool Alive => !Revoked && ExpiresAt > DateTimeOffset.UtcNow;
+    }
     internal record LoginRequest(string Token);
 
     public AdminSessions(IConfiguration settings, HostPaths paths, ILogger<AdminSessions> logger)
@@ -92,7 +96,7 @@ internal sealed class AdminSessions
         {
             foreach (var expired in sessions.Where(p => p.Value.ExpiresAt <= DateTimeOffset.UtcNow).ToArray())
                 sessions.Remove(expired.Key);
-            sessions.Remove(context.Request.Cookies[Cookie] ?? "");
+            if (sessions.Remove(context.Request.Cookies[Cookie] ?? "", out var old)) old.Revoked = true;
             sessions.Add(id, session);
         }
         context.Response.Cookies.Append(Cookie, id, new CookieOptions
@@ -106,7 +110,11 @@ internal sealed class AdminSessions
 
     public object Logout(HttpContext context)
     {
-        lock (sessions) sessions.Remove(context.Request.Cookies[Cookie]!);
+        lock (sessions)
+        {
+            sessions.Remove(context.Request.Cookies[Cookie]!);
+            Current(context).Revoked = true;
+        }
         context.Response.Cookies.Delete(Cookie, new CookieOptions { Path = "/api" });
         return new { authenticated = false };
     }

@@ -10,6 +10,7 @@ export default defineConfig({
   plugins: [react()],
   server: {
     host: '127.0.0.1',
-    proxy: { '/api': `http://127.0.0.1:${port}` },
+    // Plugin asset CSP is scoped to the browser-facing origin and ticket path.
+    proxy: { '/api': { target: `http://127.0.0.1:${port}`, changeOrigin: false } },
   },
 })
