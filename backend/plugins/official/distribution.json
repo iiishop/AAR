@@ -3,7 +3,7 @@
   "preinstalled": [
     {
       "pluginId": "official.manager.canvas",
-      "digest": "DA1051FC45F50779FF08F5533566F4F25741A2F9D172B240BC842A6C639CC59C",
+      "digest": "B488867E639C6631A6DFD54C1702B223D854C2154480EEC26B5937F9C0F135A7",
       "grants": [
         "use",
         "ui.execute",

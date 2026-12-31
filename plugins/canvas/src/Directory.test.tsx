@@ -4,7 +4,7 @@ import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-li
 import { Canvas } from './Canvas'
 import { directoryRows } from './Directory'
 import { packageStatus } from './Nodes'
-import type { Graph, Package } from './graph'
+import type { Graph, Package, Port } from './graph'
 import type { LayoutState } from './Layout'
 import type { Host } from './useHost'
 
@@ -39,6 +39,7 @@ const pkg = (id: string, path: string, extra: Partial<Package> = {}) =>
     trusted: true,
     enabled: false,
     grants: [],
+    parts: [],
     ...extra,
   }) as Package
 const graph: Graph = {
@@ -55,7 +56,7 @@ const graph: Graph = {
   diagnostics: [{ code: 'invalid_manifest', message: 'bad/path' }],
 }
 const call = vi.fn().mockResolvedValue(graph)
-function board(g = graph, flags: Partial<Host> = {}) {
+function board(g = graph, flags: Partial<Host> = {}, setImpacted = vi.fn()) {
   return (
     <Canvas
       title="插件画布"
@@ -70,7 +71,7 @@ function board(g = graph, flags: Partial<Host> = {}) {
       }
       g={g}
       open={vi.fn()}
-      setImpacted={vi.fn()}
+      setImpacted={setImpacted}
       layout={{ reset: 0 } as LayoutState}
     />
   )
@@ -152,6 +153,78 @@ it('moves the tab stop independently of selection and restores hidden scroll and
   expect(search().value).toBe('team')
   expect(last.getAttribute('aria-current')).toBe('true')
 })
+it.each([
+  ['one', '停用插件', 'disable'],
+  ['two', '启用插件', 'enable'],
+  ['one', '撤回授权', 'revoke'],
+  ['one', '卸载插件', 'uninstall'],
+  ['one', '停用部件', 'disable', 'extra'],
+  ['two', '启用部件', 'enable', 'extra'],
+])(
+  'sends JSON-safe actions for %s %s through preview and commit',
+  async (pluginId, title, kind, part?: string) => {
+    const g = structuredClone(graph)
+    const item = g.packages.find((x) => x.manifest.pluginId === pluginId)!
+    item.parts = [{ id: 'extra', enabled: item.enabled, effective: item.enabled, fault: null }]
+    item.manifest.parts = [{ id: 'extra', optional: true, ports: [] }]
+    render(board(g, { run: vi.fn().mockResolvedValue({ graph: g, contributions: [] }) }))
+    fireEvent.click(button(new RegExp('记录 · ' + pluginId)))
+    fireEvent.click(button('查看详情'))
+    fireEvent.click(button(title))
+    await waitFor(() => expect((button(title) as HTMLButtonElement).disabled).toBe(false))
+    const actions = [part ? { kind, pluginId, part } : { kind, pluginId }]
+    expect(call.mock.calls[0][0]).toBe('preflight')
+    expect(call.mock.calls[0][2].actions).toStrictEqual(actions)
+    fireEvent.click(button(title))
+    await waitFor(() => expect(call.mock.calls[1]?.[0]).toBe('commit'))
+    expect(call.mock.calls[1][2]).toStrictEqual(call.mock.calls[0][2])
+  },
+)
+
+it.each([false, true])(
+  'distinguishes all parts disabled from an inactive enabled part (%s)',
+  async (enabled) => {
+    const g = structuredClone(graph)
+    const item = g.packages[1]
+    item.effective = true
+    item.parts = [{ id: 'extra', enabled: true, effective: true, fault: null }]
+    item.manifest.parts = [{ id: 'extra', optional: true, ports: [] }]
+    const predicted = structuredClone(g)
+    predicted.packages[1].effective = false
+    predicted.packages[1].parts[0].effective = false
+    predicted.packages[1].parts[0].enabled = enabled
+    call.mockResolvedValueOnce(predicted)
+    render(board(g))
+    fireEvent.click(button(/记录 · one/))
+    fireEvent.click(button('查看详情'))
+    fireEvent.click(button('停用部件'))
+    await waitFor(() => expect((button('停用部件') as HTMLButtonElement).disabled).toBe(false))
+    expect(!!screen.queryByText(/未生效，请核对授权和连接/)).toBe(enabled)
+  },
+)
+
+it('marks navigation removed by whole-package preflight until cancellation', async () => {
+  const g = structuredClone(graph)
+  const item = g.packages[1]
+  const port = {
+    id: 'edit',
+    contract: 'Manager.UI.SettingsPage',
+    direction: 'output',
+    page: { title: '内容' },
+  } as Port
+  item.parts = [{ id: 'main', enabled: true, effective: true, fault: null }]
+  item.manifest.parts = [{ id: 'main', optional: false, ports: [port] }]
+  g.bindings = [{ from: 'one/main/edit', to: 'host.console/main/settings' }]
+  const mark = vi.fn()
+  render(board(g, {}, mark))
+  fireEvent.click(button(/记录 · one/))
+  fireEvent.click(button('查看详情'))
+  fireEvent.click(button('停用插件'))
+  await waitFor(() => expect(mark).toHaveBeenLastCalledWith(['one/main/edit']))
+  fireEvent.click(button('取消'))
+  await waitFor(() => expect(mark).toHaveBeenLastCalledWith([]))
+})
+
 it('keeps a removed package selected only while its installation remains and previews actual uninstall', async () => {
   const { rerender } = render(board())
   fireEvent.click(button(/记录 · one/))
@@ -170,7 +243,7 @@ it('keeps a removed package selected only while its installation remains and pre
   remove.focus()
   fireEvent.click(remove)
   await waitFor(() =>
-    expect(call.mock.calls[0]?.[2].actions).toEqual([{ kind: 'uninstall', pluginId: 'one' }]),
+    expect(call.mock.calls[0]?.[2].actions).toStrictEqual([{ kind: 'uninstall', pluginId: 'one' }]),
   )
   fireEvent.click(button('取消'))
   expect(document.activeElement).toBe(button('卸载插件'))

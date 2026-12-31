@@ -402,7 +402,7 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
     return () => window.removeEventListener('keydown', escape)
   }, [drag, preview, detail, start, state.item, state.manual, host.busy, g.revision])
   const reviewing = preview && preview.base.revision === g.revision && !host.stale
-  const after = reviewing && preview.actions.some((a) => a.from && a.to) ? impact : undefined
+  const after = reviewing ? impact : undefined
   const delta = useMemo(() => wireChanges(g, after), [g, after])
   const affected = [
     ...g.bindings,
@@ -664,7 +664,7 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
                 <Preview
                   host={host}
                   plan={preview}
-                  compact={!!after && !outside}
+                  compact={!!after && !outside && preview.actions.some((a) => a.from && a.to)}
                   onImpact={setImpact}
                   onRebase={(base) => setPreview({ ...preview, base })}
                   cancel={cancelPlan}

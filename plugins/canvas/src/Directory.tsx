@@ -654,7 +654,12 @@ export function Details({
     !p?.conflict &&
     (only ? linkId(l) === linkId(only) : owner(l.from) === pluginId || owner(l.to) === pluginId)
   const lifecycle = (title: string, kind: string, part?: string) => (
-    <button disabled={locked} onClick={() => plan(title, { kind, pluginId, part })}>
+    <button
+      disabled={locked}
+      onClick={() =>
+        plan(title, part === undefined ? { kind, pluginId } : { kind, pluginId, part })
+      }
+    >
       {title}
     </button>
   )

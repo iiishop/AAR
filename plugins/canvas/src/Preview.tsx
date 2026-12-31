@@ -193,7 +193,8 @@ function Impact({
       {after.packages
         .filter(
           (p) =>
-            (p.pendingRestart || (p.enabled && !p.effective)) &&
+            (p.pendingRestart ||
+              (p.enabled && !p.effective && (p.fault || p.parts.some((part) => part.enabled)))) &&
             !before.packages.some(
               (b) =>
                 b.digest === p.digest &&
