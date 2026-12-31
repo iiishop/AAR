@@ -58,6 +58,14 @@ export function useHost({ session, onClear, onSession }: Access) {
           receipt = '已发布修订 ' + minimum + '。'
         }
       }
+      if (stale && !path) {
+        const current = await request<Session>('auth/session', signal)
+        if (signal.aborted) return
+        if (current.csrfToken !== session.csrfToken) {
+          onSession(current)
+          return
+        }
+      }
       const next = await snapshot(signal)
       if (signal.aborted) return
       if (
@@ -96,7 +104,7 @@ export function useHost({ session, onClear, onSession }: Access) {
             graph: null,
             layout: null,
           })
-          setMessage('修订冲突，未覆盖服务端配置。请核对凭据引用并刷新状态。')
+          setMessage('宿主修订冲突，本次操作未应用。请刷新状态核对面板和配置。')
           return
         }
         if (error.cycle) {

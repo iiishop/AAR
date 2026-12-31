@@ -4,7 +4,10 @@ import { edit, reason, type Graph, type Contribution } from './graph'
 import type { Host } from './useHost'
 
 type Values = Record<string, string | number | boolean>
-type Draft = { values: Values; base: Values; revision: number }
+type Edit = { values: Values; base: Values; revision: number }
+export type Draft = Edit & { pluginId: string; digest: string; schema: string }
+const display = (value: Values[string]) =>
+  typeof value === 'boolean' ? (value ? '是' : '否') : String(value ?? '—')
 const equal = (a: Values, b: Values) => Object.keys({ ...a, ...b }).every((k) => a[k] === b[k])
 export function Settings({
   item,
@@ -12,12 +15,16 @@ export function Settings({
   graph,
   active,
   inspect,
+  draft,
+  setDraft,
 }: {
   item: Contribution
   host: Host
   graph: Graph
   active: boolean
   inspect: () => void
+  draft?: Edit
+  setDraft: (value?: Edit) => void
 }) {
   const target = item.id
   const fields = item.page!.fields
@@ -28,7 +35,6 @@ export function Settings({
     )
   const read = connected('query'),
     write = connected('command')
-  const [draft, setDraft] = useState<Draft>()
   const [remote, setRemote] = useState<Values>()
   const [message, setMessage] = useState('')
   const [saving, setSaving] = useState(false)
@@ -139,14 +145,14 @@ export function Settings({
       }
     }
   }
-  if (!active) return <span hidden data-dirty={!!draft} />
+  if (!active) return null
   return (
     <main className="wrap form">
       <div className="heading line">
         <h1>{item.label}</h1>
         <button onClick={inspect}>查看连接</button>
       </div>
-      <section data-dirty={!!draft}>
+      <section>
         <details>
           <summary>页面端口</summary>
           <code>{target}</code>
@@ -159,7 +165,7 @@ export function Settings({
         <p className={message.includes('已回读') ? 'ok' : ''} role="status">
           {message} {draft && ' · 有未保存的草稿'}
         </p>
-        {conflict && (
+        {!host.stale && conflict && (
           <aside role="alert">
             装配或设置已变化，请逐项核对
             <table>
@@ -174,8 +180,8 @@ export function Settings({
                 {fields.map((f) => (
                   <tr key={f.key}>
                     <td>{f.label}</td>
-                    <td>{String(values[f.key] ?? '—')}</td>
-                    <td>{String(remote[f.key] ?? '—')}</td>
+                    <td>{display(values[f.key])}</td>
+                    <td>{display(remote[f.key])}</td>
                   </tr>
                 ))}
               </tbody>
@@ -195,42 +201,44 @@ export function Settings({
               void save()
             }}
           >
-            {fields.map((f) => {
-              const value = Object.hasOwn(values, f.key) ? values[f.key] : ''
-              const id = target + '/' + f.key
-              const change = (v: string | boolean) =>
-                setDraft({
-                  base: draft?.base ?? remote ?? {},
-                  revision: draft?.revision ?? graph.revision,
-                  values: { ...values, [f.key]: v },
-                })
-              return (
-                <label key={f.key}>
-                  {f.label}
-                  {f.required === false ? '（选填）' : ''}
-                  {f.type === 'boolean' ? (
-                    <select
-                      id={id}
-                      disabled={!write || saving}
-                      value={String(value)}
-                      onChange={(e) => change(e.target.value === '' ? '' : e.target.value === 'true')}
-                    >
-                      <option value="">请选择</option>
-                      <option value="true">是</option>
-                      <option value="false">否</option>
-                    </select>
-                  ) : (
-                    <input
-                      id={id}
-                      disabled={!write || saving}
-                      maxLength={f.type === 'text' ? (f.maxLength ?? 256) : undefined}
-                      value={String(value)}
-                      onChange={(e) => change(e.target.value)}
-                    />
-                  )}
-                </label>
-              )
-            })}
+            {remote &&
+              !host.stale &&
+              fields.map((f) => {
+                const value = Object.hasOwn(values, f.key) ? values[f.key] : ''
+                const id = target + '/' + f.key
+                const change = (v: string | boolean) =>
+                  setDraft({
+                    base: draft?.base ?? remote ?? {},
+                    revision: draft?.revision ?? graph.revision,
+                    values: { ...values, [f.key]: v },
+                  })
+                return (
+                  <label key={f.key}>
+                    {f.label}
+                    {f.required === false ? '（选填）' : ''}
+                    {f.type === 'boolean' ? (
+                      <select
+                        id={id}
+                        disabled={!write || saving}
+                        value={String(value)}
+                        onChange={(e) => change(e.target.value === '' ? '' : e.target.value === 'true')}
+                      >
+                        <option value="">请选择</option>
+                        <option value="true">是</option>
+                        <option value="false">否</option>
+                      </select>
+                    ) : (
+                      <input
+                        id={id}
+                        disabled={!write || saving}
+                        maxLength={f.type === 'text' ? (f.maxLength ?? 256) : undefined}
+                        value={String(value)}
+                        onChange={(e) => change(e.target.value)}
+                      />
+                    )}
+                  </label>
+                )
+              })}
             <div className="actions">
               <button
                 className="primary"

@@ -188,6 +188,18 @@ function Board({ host, g, layout, title, focus, open }: Props) {
       setAdded(undefined)
     }
   }
+  function portName(key: string) {
+    const id = owner(key)
+    const name = g.packages.find((p) => p.manifest.pluginId === id)?.manifest.name ?? '管理台'
+    const contract = ports.get(key)?.contract
+    const duplicate = g.packages.some((p) => p.manifest.name === name && p.manifest.pluginId !== id)
+    const samePort = [...ports].some(
+      ([other, p]) => key !== other && owner(other) === id && p.contract === contract,
+    )
+    return [name, duplicate && id, contract, samePort && key.slice(id.length + 1)]
+      .filter(Boolean)
+      .join(' · ')
+  }
   const wide = !!(detail || preview || (start && !pulling))
   useEffect(() => {
     if (preview || (detail && !start)) back.current?.focus()
@@ -336,13 +348,23 @@ function Board({ host, g, layout, title, focus, open }: Props) {
             ) : start ? (
               <div className="stack candidates">
                 <h2>{replace ? '改接' : '选择端口'}</h2>
-                <code>{start}</code>
+                <strong>{portName(start)}</strong>
+                <details>
+                  <summary>端口标识</summary>
+                  {[...ports.keys()].map((k) => (
+                    <p key={k}>
+                      {portName(k)}
+                      <br />
+                      <code>{k}</code>
+                    </p>
+                  ))}
+                </details>
                 {[...ports.keys()]
                   .filter((k) => k !== start)
                   .sort((a, b) => Number(!!check(a)) - Number(!!check(b)))
                   .map((k) => (
                     <button key={k} className={check(k) ? '' : 'sel'} onClick={() => pick(k)}>
-                      {k}
+                      {portName(k)}
                       <small>{check(k) || '可连接'}</small>
                     </button>
                   ))}

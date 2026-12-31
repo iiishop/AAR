@@ -204,12 +204,21 @@ function settings(post: (path: string, options: RequestInit) => Promise<Response
     revision: 1,
     subjectId: 'subject',
     gaps: [],
-    packages: [{ manifest: { pluginId: 'notes', parts: [] }, digest: '1' }],
+    packages: [
+      {
+        manifest: { pluginId: 'notes', parts: [] },
+        digest: '1',
+        parts: [{ id: 'main', effective: true }],
+      },
+    ],
     console: { pluginId: 'host.console', parts: [] },
-    bindings: ['query', 'command'].map((k) => ({
-      from: 'host.console/management/' + k,
-      to: 'notes/main/' + k,
-    })),
+    bindings: [
+      { from: target, to: 'host.console/management/settings' },
+      ...['query', 'command'].map((k) => ({
+        from: 'host.console/management/' + k,
+        to: 'notes/main/' + k,
+      })),
+    ],
   }
   return data
 }
@@ -268,6 +277,14 @@ it('locks writes on offline, requires readback, then clears cached inputs on acc
   fireEvent.focus(window)
   await screen.findByText('此设置页已不可用')
   expect(screen.queryByDisplayValue('本地草稿')).toBeNull()
+  Object.assign(data['ports/console'] as object, {
+    contributions: [
+      { id: target, contract: 'Manager.UI.SettingsPage', label: '笔记', pluginId: 'notes', page },
+    ],
+  })
+  fireEvent.focus(window)
+  await screen.findByDisplayValue('宿主值')
+  expect(screen.queryByDisplayValue('本地草稿')).toBeNull()
   location.hash = ''
 })
 it('renders declarative text literally and isolates unknown renderers', async () => {
@@ -295,3 +312,98 @@ it('renders declarative text literally and isolates unknown renderers', async ()
   await screen.findByDisplayValue('初始')
   location.hash = ''
 })
+
+vi.mock('./Canvas', () => ({
+  Canvas: ({ layout }: { layout: ReturnType<typeof import('./Layout').useLayout> }) => (
+    <button onClick={() => layout.update({ viewport: { x: 0, y: 0, zoom: 2 } })}>
+      缩放 {layout.current?.viewport.zoom}
+    </button>
+  ),
+}))
+
+it.each(['panel 409', 'ports/console', 'plugins/graph'])(
+  'retains both drafts across %s until verified',
+  async (failure) => {
+    let remote = '已发布'
+    const writes: string[] = []
+    const current = { ...config, revision: 2 }
+    const data = settings(async (path) => {
+      if (path.endsWith('query')) return Response.json({ status: 'ok', values: { text: remote } })
+      writes.push(path)
+      return Response.json({ error: 'revision_conflict', current }, { status: 409 })
+    })
+    const ports = data['ports/console'] as { contributions: unknown[] }
+    ports.contributions.push({
+      id: 'board',
+      label: '画布',
+      contract: 'Manager.UI.Panel',
+      renderer: 'plugin-canvas',
+    })
+    data['canvas/layout'] = {
+      subjectId: 'subject',
+      revision: 0,
+      nodes: {},
+      viewport: { x: 0, y: 0, zoom: 1 },
+    }
+    fireEvent.click(await screen.findByRole('link', { name: '笔记' }))
+    fireEvent.change(await screen.findByDisplayValue('已发布'), { target: { value: '本地' } })
+    fireEvent.click(screen.getByRole('link', { name: '画布' }))
+    fireEvent.click(await screen.findByText('缩放 1'))
+    fireEvent.click(screen.getByRole('link', { name: '宿主恢复' }))
+    await screen.findByText('启用')
+    const saved = data[failure]
+    if (failure === 'panel 409') {
+      fireEvent.click(screen.getByText('启用'))
+      await screen.findByText(/修订冲突/)
+      Object.assign(data['host/status'] as object, { config: current })
+      data['host/panels'] = { revision: 2, panels: [panel] }
+    } else {
+      delete data[failure]
+      fireEvent.click(screen.getByText('刷新状态'))
+    }
+    await waitFor(() => expect(screen.queryByRole('link', { name: '笔记' })).toBeNull())
+    expect(screen.queryByDisplayValue('本地')).toBeNull()
+    expect(document.querySelectorAll('[data-dirty=true]')).toHaveLength(2)
+    data[failure] = saved
+    remote = '另一个窗口'
+    fireEvent.click(screen.getByText('刷新状态'))
+    fireEvent.click(await screen.findByRole('link', { name: '笔记' }))
+    await screen.findByText('另一个窗口')
+    screen.getByDisplayValue('本地')
+    fireEvent.click(screen.getByText('保留我的草稿'))
+    fireEvent.click(screen.getByRole('link', { name: '画布' }))
+    await screen.findByText('缩放 2')
+    expect(writes).toEqual(failure === 'panel 409' ? ['/api/host/panels/canvas/enable'] : [])
+    location.hash = ''
+  },
+)
+
+it.each(['session', 'subject', 'binding'])(
+  'purges a suspended draft on confirmed %s loss',
+  async (loss) => {
+    const data = settings(async () => Response.json({ status: 'ok', values: { text: '已发布' } }))
+    fireEvent.click(await screen.findByRole('link', { name: '笔记' }))
+    fireEvent.change(await screen.findByDisplayValue('已发布'), { target: { value: '私有草稿' } })
+    const ports = data['ports/console']
+    delete data['ports/console']
+    fireEvent.focus(window)
+    await waitFor(() => expect(screen.queryByRole('link', { name: '笔记' })).toBeNull())
+    expect(document.querySelector('[data-dirty=true]')).toBeTruthy()
+    const graph = data['plugins/graph'] as { bindings: { from: string }[]; subjectId: string }
+    const saved = graph.bindings
+    if (loss === 'session') Object.assign(data['auth/session'] as object, { csrfToken: 'replacement' })
+    if (loss === 'subject') {
+      graph.subjectId = 'replacement'
+      Object.assign(data['host/status'] as object, { subjectId: graph.subjectId })
+    }
+    if (loss === 'binding') graph.bindings = saved.filter((l) => l.from !== target)
+    fireEvent.focus(window)
+    await waitFor(() => expect(document.querySelector('[data-dirty=true]')).toBeNull())
+    graph.bindings = saved
+    data['ports/console'] = ports
+    fireEvent.focus(window)
+    await screen.findByDisplayValue('已发布')
+    expect(screen.queryByDisplayValue('私有草稿')).toBeNull()
+    location.hash = ''
+  },
+)

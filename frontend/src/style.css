@@ -494,7 +494,7 @@ time {
   z-index: 2;
 }
 .wide {
-  width: 376px;
+  width: 352px;
 }
 .stack {
   gap: 16px;
@@ -538,6 +538,8 @@ time {
   min-height: 48px;
 }
 .tree .group {
+  letter-spacing: 0.02em;
+  line-height: 1.4;
   font-size: 12px;
   color: var(--muted);
   min-height: 40px;
@@ -776,9 +778,25 @@ dialog::backdrop {
   background: #30345952;
   backdrop-filter: blur(4px);
 }
+.installer[open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+.reviewBody {
+  padding: 32px;
+  overflow: auto;
+  scroll-padding: 16px;
+}
+.installer > div:last-child {
+  flex: none;
+  padding: 0 32px;
+}
+.installer footer {
+  margin: 0;
+}
 dialog footer {
-  position: sticky;
-  bottom: -32px;
   background: white;
   padding: 16px 0 24px;
   justify-content: end;
@@ -839,23 +857,49 @@ dialog .preview {
   margin-top: 8px;
 }
 
+.react-flow__edge:focus-visible {
+  outline: none;
+}
 .react-flow__edge:focus-visible .react-flow__edge-path {
-  stroke: var(--accent);
-  stroke-width: 4;
+  stroke: var(--accent) !important;
+  stroke-width: 4 !important;
 }
 .react-flow__connection-path {
   stroke: var(--indigo);
   stroke-width: 2.5;
   stroke-dasharray: 8 5;
 }
-main.wrap > section:has(> h2):not(:has(button)) {
+main.wrap > :is(section:has(> h2):not(:has(button)), .overview) {
   transition:
     transform 500ms ease-in-out,
     box-shadow 500ms;
 }
 @media (prefers-reduced-motion: no-preference) {
-  main.wrap > section:has(> h2):not(:has(button)):hover {
+  main.wrap > :is(section:has(> h2):not(:has(button)), .overview):hover {
     transform: translateY(-8px);
     box-shadow: var(--lift);
+  }
+}
+
+#host .split {
+  margin-bottom: 96px;
+}
+.wrap > .heading + p {
+  font-size: 16px;
+}
+:is(.overview, #ports) h2 > svg {
+  width: 56px;
+  height: 56px;
+  padding: 16px;
+  transition:
+    transform 500ms ease-in-out,
+    background 500ms ease-in-out;
+}
+:is(.overview, #ports):hover h2 > svg {
+  background: #6366f129;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :is(.overview, #ports):hover h2 > svg {
+    transform: scale(1.1);
   }
 }

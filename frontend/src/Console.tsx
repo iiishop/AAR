@@ -3,9 +3,9 @@ import { LogOut, ShieldCheck } from 'lucide-react'
 import { Brand } from './Brand'
 import { Recovery } from './Recovery'
 import { useHost, type Access, type Host } from './useHost'
-import { Settings } from './Settings'
+import { Settings, type Draft } from './Settings'
 import { useLayout } from './Layout'
-import { setting, type Contribution, type Graph } from './graph'
+import { live, setting, type Contribution, type Graph } from './graph'
 
 const Canvas = lazy(() => import('./Canvas').then((m) => ({ default: m.Canvas })))
 class Boundary extends Component<{ children: ReactNode }> {
@@ -81,6 +81,16 @@ export function Console(access: Access) {
   const host = useHost(access)
   return <Shell key={host.view?.status.subjectId} host={host} />
 }
+function pagePackage(graph: Graph, id: string, pluginId: string) {
+  if (
+    !live(graph, id) ||
+    !graph.bindings.some(
+      (l) => l.from === id && l.to === graph.console.pluginId + '/management/settings',
+    )
+  )
+    return
+  return graph.packages.find((p) => !p.conflict && p.manifest.pluginId === pluginId)
+}
 function Shell({ host }: { host: Host }) {
   const [hash, setHash] = useState(location.hash)
   const [checking, setChecking] = useState(false)
@@ -90,9 +100,7 @@ function Shell({ host }: { host: Host }) {
     .filter(
       (c) =>
         c.contract === 'Manager.UI.Panel' ||
-        (c.contract === setting &&
-          c.page &&
-          g?.packages.some((p) => !p.conflict && p.manifest.pluginId === c.pluginId)),
+        (c.contract === setting && c.page && g && pagePackage(g, c.id, c.pluginId)),
     )
     .sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id))
   const canvas = items.find((c) => rank(c) === 0)
@@ -100,7 +108,7 @@ function Shell({ host }: { host: Host }) {
   const current = items.find((c) => href(c.id) === route)
   const showCanvas = !!(current && rank(current) === 0 && g)
   const showHost =
-    route === '#recovery' || (current && rank(current) === 1) || !host.view || (!g && !current)
+    route === '#recovery' || (current && rank(current) === 1) || !host.view?.ports || (!g && !current)
   const open = (id: string) => {
     location.hash = href(id)
   }
@@ -127,7 +135,7 @@ function Shell({ host }: { host: Host }) {
     if (!showCanvas) setFocus(undefined)
     if (
       !checking &&
-      host.view &&
+      host.view?.ports &&
       !current &&
       hash.startsWith('#/') &&
       host.view.panels?.some((p) => href(p.panelId) === hash && p.renderer === 'plugin-canvas')
@@ -180,7 +188,7 @@ function Shell({ host }: { host: Host }) {
       ) : rank(current) === 2 ? (
         <Panel item={current} />
       ) : null}
-      {g && (
+      {host.view && (
         <Workspace
           graph={g}
           items={items}
@@ -208,7 +216,7 @@ function Workspace({
   inspect,
 }: {
   host: Host
-  graph: Graph
+  graph?: Graph | null
   items: Contribution[]
   current?: Contribution
   focus?: string
@@ -216,10 +224,28 @@ function Workspace({
   inspect: (id: string) => void
 }) {
   const layout = useLayout(host)
+  // A missing catalog suspends editors. Only authoritative snapshots can revoke a draft.
+  const { ports, status } = host.view!
+  const [drafts, setDrafts] = useState<Map<string, Draft>>(new Map())
+  useEffect(() => {
+    setDrafts((previous) => {
+      const next = new Map(previous)
+      for (const [id, draft] of previous) {
+        const page = ports?.contributions.find((c) => c.id === id && c.contract === setting)
+        if (
+          status.config?.safeMode ||
+          (ports && JSON.stringify(page?.page) !== draft.schema) ||
+          (graph && pagePackage(graph, id, draft.pluginId)?.digest !== draft.digest)
+        )
+          next.delete(id)
+      }
+      return next.size === previous.size ? previous : next
+    })
+  }, [ports, graph, status.config?.safeMode])
   return (
     <>
       <span hidden data-dirty={layout.dirty} />
-      {current && rank(current) === 0 && (
+      {graph && current && rank(current) === 0 && (
         <Boundary key={current.id}>
           <Suspense fallback={<div className="empty">加载画布…</div>}>
             <Canvas
@@ -233,23 +259,44 @@ function Workspace({
           </Suspense>
         </Boundary>
       )}
-      {items
-        .filter((x) => x.contract === setting)
-        .map((item) => {
-          const pkg = graph.packages.find((p) => p.manifest.pluginId === item.pluginId && !p.conflict)
-          if (!pkg) return null
-          return (
-            <Boundary key={JSON.stringify([item.id, pkg.digest, item.page])}>
-              <Settings
-                item={item}
-                host={host}
-                graph={graph}
-                active={current === item}
-                inspect={() => inspect(item.pluginId)}
-              />
-            </Boundary>
-          )
-        })}
+      {[...drafts.keys()].map((id) => (
+        <span hidden data-dirty key={id} />
+      ))}
+      {graph &&
+        items
+          .filter((x) => x.contract === setting)
+          .map((item) => {
+            const pkg = pagePackage(graph, item.id, item.pluginId)
+            if (!pkg) return null
+            const draft = drafts.get(item.id)
+            const schema = JSON.stringify(item.page)
+            return (
+              <Boundary key={JSON.stringify([item.id, pkg.digest, item.page])}>
+                <Settings
+                  item={item}
+                  host={host}
+                  graph={graph}
+                  active={current === item}
+                  draft={draft?.digest === pkg.digest && draft.schema === schema ? draft : undefined}
+                  setDraft={(value) =>
+                    setDrafts((previous) => {
+                      const next = new Map(previous)
+                      if (value)
+                        next.set(item.id, {
+                          ...value,
+                          pluginId: item.pluginId,
+                          digest: pkg.digest,
+                          schema,
+                        })
+                      else next.delete(item.id)
+                      return next
+                    })
+                  }
+                  inspect={() => inspect(item.pluginId)}
+                />
+              </Boundary>
+            )
+          })}
     </>
   )
 }

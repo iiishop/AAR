@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import { useEffect, useRef, useState } from 'react'
 import { Rejection } from './api'
 import { edit, linkId, live, owner, reason, type Graph, type Action } from './graph'
@@ -78,7 +79,11 @@ function Impact({ before, after, host }: { before: Graph; after: Graph; host: Ho
           </small>
         ))}
       {!!(added.length + lost.length) && (
-        <details>
+        <details
+          onToggle={(e) => {
+            if (e.currentTarget.open) e.currentTarget.scrollIntoView?.({ block: 'nearest' })
+          }}
+        >
           <summary>
             连接 {added.length > 0 && '+' + added.length} {lost.length > 0 && '−' + lost.length}
           </summary>
@@ -104,12 +109,14 @@ export function Preview({
   done,
   blocked = false,
   onRebase,
+  footerTarget,
 }: {
   plan: Plan
   host: Host
   cancel: () => void
   done: (added?: string) => void
   blocked?: boolean
+  footerTarget?: HTMLElement | null
   onRebase?: (revision: number) => void
 }) {
   const { actions, title } = plan
@@ -176,6 +183,32 @@ export function Preview({
       setSaving(false)
     }
   }
+  const footer = (
+    <footer className="actions">
+      <button disabled={saving} onClick={cancel}>
+        取消
+      </button>
+      {unknown ? null : changed || error ? (
+        <button
+          disabled={host.stale || saving || blocked}
+          onClick={() => {
+            setBase({ ...current })
+            onRebase?.(current.revision)
+          }}
+        >
+          按最新装配重新预检
+        </button>
+      ) : (
+        <button
+          className="primary"
+          disabled={invalid || saving || host.busy || !result}
+          onClick={commit}
+        >
+          {title}
+        </button>
+      )}
+    </footer>
+  )
   return (
     <>
       <div className="preview stack" role="status">
@@ -233,30 +266,7 @@ export function Preview({
         {!invalid && !error && !result && '正在预检…'}
         {result && !changed && !invalid && <Impact before={base} after={result.graph} host={host} />}
       </div>
-      <footer className="actions">
-        <button disabled={saving} onClick={cancel}>
-          取消
-        </button>
-        {unknown ? null : changed || error ? (
-          <button
-            disabled={host.stale || saving || blocked}
-            onClick={() => {
-              setBase({ ...current })
-              onRebase?.(current.revision)
-            }}
-          >
-            按最新装配重新预检
-          </button>
-        ) : (
-          <button
-            className="primary"
-            disabled={invalid || saving || host.busy || !result}
-            onClick={commit}
-          >
-            {title}
-          </button>
-        )}
-      </footer>
+      {footerTarget ? createPortal(footer, footerTarget) : footer}
     </>
   )
 }

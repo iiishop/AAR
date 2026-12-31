@@ -89,7 +89,12 @@ export function Card({ data, id }: NodeProps<Node<Data>>) {
           className="plain nodrag"
           onFocus={() => why && hint(why)}
           onClick={() => pick(key)}
-          aria-label={key + ' ' + label}
+          aria-label={key + ' ' + label + ' · ' + x.contract}
+          aria-description={
+            [gap && '必需，缺 ' + gap.missing + ' · ' + reason(gap.reason), why]
+              .filter(Boolean)
+              .join(' · ') || undefined
+          }
         >
           <code>
             {x.contract}
@@ -116,7 +121,9 @@ export function Card({ data, id }: NodeProps<Node<Data>>) {
           <button className="plain nodrag" onClick={() => detail(id)} title={p?.manifest.name}>
             {p?.manifest.name ?? '管理台'}
           </button>
-          <code title={id}>{p?.manifest.pluginId ?? id}</code>
+          {p && g.packages.some((other) => other !== p && other.manifest.name === p.manifest.name) && (
+            <code title={id}>{p.manifest.pluginId}</code>
+          )}
         </div>
         {p ? <Flag pkg={p} /> : <span className="flag">宿主</span>}
       </div>
