@@ -5,6 +5,7 @@ export function references({ el, line, action, panel, run, writable, onDirtyChan
     base,
     original,
     rows = [],
+    refreshing = false,
     trigger
   const list = el('div')
   const title = el('h2', '凭据引用')
@@ -107,13 +108,16 @@ export function references({ el, line, action, panel, run, writable, onDirtyChan
     if (redraw) draw()
     validate()
   }
-  function validate() {
-    close()
+  function updateSave() {
     const invalid =
       rows.some((row) => keys.some((k) => !row[k].trim())) ||
       new Set(rows.map((r) => r.key)).size !== rows.length
     hint.hidden = !invalid
-    save.disabled = invalid || base !== config.revision
+    save.disabled = refreshing || invalid || !config || base !== config.revision
+  }
+  function validate() {
+    close()
+    updateSave()
     actions.hidden = base === undefined
     add.disabled = rows.length >= 256
     empty.hidden = rows.length > 0
@@ -190,6 +194,10 @@ export function references({ el, line, action, panel, run, writable, onDirtyChan
     node,
     reset,
     sync,
+    setRefreshing(value) {
+      refreshing = value
+      updateSave()
+    },
     get dirty() {
       return base !== undefined
     },

@@ -94,7 +94,7 @@ export function mount(root, host) {
   const summary = el('header')
   const panels = el('section')
   const config = el('section')
-  let dismissLossPrompt
+  let dismissLossPrompt, showingReceipt
   const credentials = references({
     el,
     line,
@@ -102,7 +102,10 @@ export function mount(root, host) {
     panel,
     run,
     writable,
-    onDirtyChange: () => dismissLossPrompt?.(),
+    onDirtyChange: () => {
+      dismissLossPrompt?.()
+      if (showingReceipt) report('')
+    },
   })
   const bottom = el('div')
   const content = el('fieldset', summary, el('main', panels, config), credentials.node, bottom)
@@ -120,6 +123,7 @@ export function mount(root, host) {
   scan.hidden = !writable
   root.replaceChildren(toolbar, content)
   function report(text, warning = false, submitted = false) {
+    showingReceipt = submitted
     notice.textContent = text
     notice.className = warning ? 'warning' : ''
     if (warning || submitted) notice.scrollIntoView({ block: 'nearest' })
@@ -132,8 +136,16 @@ export function mount(root, host) {
     }
   }
   let settingsDirty = context.settingsDirty
+  // These controls are rebuilt from the authoritative snapshot. Local actions
+  // (including cancel) and credential inputs stay available during a read.
+  function commandButton(label, click, style) {
+    const button = action(label, click, style)
+    button.dataset.command = ''
+    return button
+  }
   function confirmAction(button, text, apply) {
     function dismiss() {
+      button.disabled = busy
       prompt.replaceWith(button)
       if (dismissLossPrompt === dismiss) dismissLossPrompt = undefined
     }
@@ -142,7 +154,11 @@ export function mount(root, host) {
       button.focus()
     }
     const back = action('取消', cancel)
-    const prompt = line(el('div', text), back, action('确认' + button.textContent, apply, 'danger'))
+    const prompt = line(
+      el('div', text),
+      back,
+      commandButton('确认' + button.textContent, apply, 'danger'),
+    )
     prompt.classList.add('confirmAction')
     prompt.onkeydown = (event) => {
       if (event.key === 'Escape') cancel()
@@ -203,13 +219,13 @@ export function mount(root, host) {
         row.append(action('核对安装与授权', () => navigate(() => navigation.reviewPlugin(p.pluginId))))
       else if (!p.active && writable && p.reason !== 'conflict')
         row.append(
-          action(p.enabled ? '重试加载' : '启用', () =>
+          commandButton(p.enabled ? '重试加载' : '启用', () =>
             run('toggle-panel', { panelId: p.panelId, enabled: true }),
           ),
         )
       if (writable && p.enabled && (p.active || !p.reason)) {
         const disable = () => run('toggle-panel', { panelId: p.panelId, enabled: false })
-        const button = action('停用', () =>
+        const button = commandButton('停用', () =>
           p.panelId === context.target ? leave(button, false, disable) : disable(),
         )
         row.append(button)
@@ -222,10 +238,10 @@ export function mount(root, host) {
       el('p', '上次可用修订　', el('b', current.lastKnownGoodRevision ?? '—')),
     )
     if (writable) {
-      const safe = action('开启安全模式', () =>
+      const safe = commandButton('开启安全模式', () =>
         leave(safe, true, () => run('set-safe-mode', { enabled: true })),
       )
-      const restore = action('恢复上次可用配置', () =>
+      const restore = commandButton('恢复上次可用配置', () =>
         confirmAction(
           restore,
           '将修订 ' + current.lastKnownGoodRevision + ' 重新发布为新配置，覆盖当前配置。',
@@ -251,6 +267,10 @@ export function mount(root, host) {
     busy = true
     // Passive snapshots must not blur a focused editor or interrupt composition.
     content.disabled = !passive
+    if (passive) {
+      for (const button of content.querySelectorAll('[data-command]')) button.disabled = true
+      credentials.setRefreshing(true)
+    }
     scan.disabled = true
     const previousRevision = snapshot?.status.config.revision
     if (!passive) report(operation ? '正在提交…' : '正在读取…')
@@ -292,8 +312,8 @@ export function mount(root, host) {
         if (data.status.config.revision < minimum) throw new Error('revision_conflict')
         minimum = data.status.config.revision
         snapshot = data
-        render(data)
       } while (queued)
+      render(snapshot)
       content.disabled = false
       if (!passive || previousRevision !== snapshot.status.config.revision)
         report(
@@ -312,6 +332,7 @@ export function mount(root, host) {
       report((accepted ? '已提交，状态待核对。' : (failure ?? '')) + describe(error), true)
     } finally {
       content.hidden = content.disabled
+      if (passive) credentials.setRefreshing(false)
       scan.disabled = false
       busy = false
     }

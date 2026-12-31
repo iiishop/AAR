@@ -200,3 +200,116 @@ it('guards only destructive exits and preserves focus and input across passive u
   dispose()
   root.remove()
 })
+
+it.each(['开启安全模式', '停用'])(
+  'blocks writes during slow passive reads without losing focus or replaying %s',
+  async (name) => {
+    const root = document.createElement('div')
+    document.body.append(root)
+    const ui = within(root)
+    const context = {
+      pluginId: 'demo',
+      target: 'self',
+      subjectId: 's',
+      hostInputs: ['demo/main/statusCommand'],
+    }
+    const config = {
+      revision: 1,
+      credentials: [{ key: 'key', provider: 'demo', referenceId: 'ref', label: 'initial' }],
+    }
+    const snapshot = () =>
+      structuredClone({
+        status: { subjectId: 's', config, diagnostics: [], recoveryActions: ['safe-mode'] },
+        panels: { panels: [{ panelId: 'self', enabled: true, active: true, label: 'status' }] },
+        ports: { ports: [], contributions: [] },
+        gaps: [],
+        conflicts: [],
+      })
+    const query = vi.fn(async () => snapshot())
+    const command = vi.fn(async ({ payload }) => {
+      config.credentials = structuredClone(payload.credentials)
+      config.revision++
+      return structuredClone(config)
+    })
+    let refresh
+    const dispose = mount(root, {
+      context,
+      navigation: {},
+      panel: { setDirty: vi.fn() },
+      ports: { command, query },
+      subscribe(fn) {
+        refresh = () => fn({ type: 'context-update', context })
+        return () => root.remove()
+      },
+    })
+    const notice = ui.getByRole('status')
+    notice.scrollIntoView = vi.fn()
+    function delay() {
+      const pending = Promise.withResolvers()
+      query.mockReturnValueOnce(pending.promise)
+      return () => pending.resolve(snapshot())
+    }
+    try {
+      fireEvent.input(await ui.findByDisplayValue('initial'), { target: { value: 'first' } })
+      const save = ui.getByText('保存配置')
+      save.click()
+      await ui.findByText(/已提交/)
+      const input = ui.getByDisplayValue('first')
+      fireEvent.input(input, { target: { value: 'second' } })
+      ui.getByText(name).click()
+      const confirm = ui.getByText('确认' + name)
+      input.focus()
+      const first = delay(),
+        last = delay()
+      refresh()
+      refresh()
+      expect(save.matches(':disabled')).toBe(true)
+      expect(confirm.matches(':disabled')).toBe(true)
+      expect(notice.textContent).not.toContain('已提交')
+      save.click()
+      confirm.click()
+      ui.getByText('取消').click()
+      expect(ui.getByText(name).matches(':disabled')).toBe(true)
+      input.focus()
+      first()
+      await waitFor(() => expect(query).toHaveBeenCalledTimes(4))
+      expect(document.activeElement).toBe(input)
+      fireEvent.input(input, { target: { value: 'second edit' } })
+      expect(save.matches(':disabled')).toBe(true)
+      last()
+      await waitFor(() => expect(save.matches(':disabled')).toBe(false))
+      expect(command).toHaveBeenCalledTimes(1)
+      expect(ui.getByText(name).matches(':disabled')).toBe(false)
+      expect(document.activeElement).toBe(input)
+      save.click()
+      save.click()
+      await ui.findByText(/已提交 · 当前修订 3/)
+      expect(command).toHaveBeenCalledTimes(2)
+      expect(command.mock.lastCall[0]).toMatchObject({
+        operation: 'save-credentials',
+        expectedRevision: 2,
+        payload: { credentials: [{ label: 'second edit' }] },
+      })
+      const next = ui.getByDisplayValue('second edit')
+      next.focus()
+      const release = delay()
+      refresh()
+      fireEvent.input(next, { target: { value: 'third' } })
+      expect(save.matches(':disabled')).toBe(true)
+      for (const label of ['停用', '开启安全模式', '重新扫描'])
+        expect(ui.getByText(label).matches(':disabled')).toBe(true)
+      config.revision++
+      config.credentials[0].label = 'peer'
+      release()
+      const marker = await ui.findByText('名称冲突')
+      expect(document.activeElement).toBe(next)
+      expect(save.matches(':disabled')).toBe(true)
+      marker.click()
+      ui.getByText('保留本地').click()
+      expect(save.matches(':disabled')).toBe(false)
+      expect(command).toHaveBeenCalledTimes(2)
+    } finally {
+      dispose()
+    }
+  },
+)
