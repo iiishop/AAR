@@ -62,7 +62,11 @@ export function Recovery({
               <RefreshCw />
               刷新状态
             </button>
-            <button className="primary" disabled={!can('rescan')} onClick={() => run('host/rescan', {})}>
+            <button
+              className="primary"
+              disabled={!can('rescan')}
+              onClick={() => run('host/rescan', {})}
+            >
               <ScanSearch />
               重新扫描
             </button>
@@ -95,11 +99,12 @@ export function Recovery({
                   [...view.panels]
                     .sort((a, b) => Number(a.active) - Number(b.active))
                     .map((panel) => {
-                      const pkg = graph?.packages.find((p) => p.manifest.pluginId === panel.pluginId)
+                      const pkg = graph?.packages.find(
+                        (p) => p.manifest.pluginId === panel.pluginId,
+                      )
                       const verify = ['permission', 'untrusted', 'not_installed'].includes(
                         panel.reason ?? '',
                       )
-                      const canvas = panel.renderer === 'plugin-canvas'
                       const path = 'panels/' + encodeURIComponent(panel.panelId)
                       return (
                         <article key={panel.panelId}>
@@ -128,7 +133,9 @@ export function Recovery({
                           {!panel.active && panel.reason && (
                             <p>
                               {reason(panel.reason)}
-                              {!verify && panel.reason !== 'conflict' && ' · 将启用所需部件并恢复连接'}
+                              {!verify &&
+                                panel.reason !== 'conflict' &&
+                                ' · 将启用所需部件并恢复连接'}
                             </p>
                           )}
                           {panel.reason === 'conflict' &&
@@ -154,12 +161,9 @@ export function Recovery({
                                   disabled={
                                     locked || !status.ready || panel.reason === 'conflict' || verify
                                   }
-                                  autoFocus={canvas}
-                                  className={canvas ? 'primary' : ''}
                                   onClick={async () => {
                                     const next = await publish(path + '/enable')
                                     if (
-                                      canvas &&
                                       next?.panels?.some(
                                         (p) => p.panelId === panel.panelId && p.active,
                                       ) &&
@@ -168,7 +172,7 @@ export function Recovery({
                                       open(panel.panelId)
                                   }}
                                 >
-                                  {canvas ? '恢复插件画布' : panel.enabled ? '重试加载' : '启用'}
+                                  {panel.enabled ? '重试加载' : '启用'}
                                 </button>
                               ))}
                             {panel.enabled && (panel.active || !panel.reason) && (
@@ -271,7 +275,9 @@ export function Recovery({
                 <button
                   className="error"
                   onClick={() => {
-                    if (confirm('将备份损坏库，创建新主体和空配置。原有数据不会自动导入。确定重建？'))
+                    if (
+                      confirm('将备份损坏库，创建新主体和空配置。原有数据不会自动导入。确定重建？')
+                    )
                       void run('host/recovery/rebuild-storage', { confirm: true })
                   }}
                 >
@@ -279,7 +285,7 @@ export function Recovery({
                 </button>
               )}
             </section>
-            {graph && !view.ports?.contributions.some((x) => x.renderer === 'plugin-canvas') && (
+            {graph && (
               <section>
                 <h2>
                   {!graph.packages.length

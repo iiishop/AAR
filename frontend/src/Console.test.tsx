@@ -16,7 +16,13 @@ const config = {
   lastKnownGoodRevision: 1,
   panelOverrides: {},
 }
-const panel = { panelId: 'canvas', label: '测试画布', enabled: false, active: false, fault: '加载异常' }
+const panel = {
+  panelId: 'canvas',
+  label: '测试画布',
+  enabled: false,
+  active: false,
+  fault: '加载异常',
+}
 
 function mount(write: (path: string, options: RequestInit) => Promise<Response>) {
   const data: Record<string, unknown> = {
@@ -148,7 +154,9 @@ it('discards the old subject after a rejected rebased save and requires a fresh 
   const post = vi
     .fn()
     .mockResolvedValueOnce(Response.json({ error: 'revision_conflict', current }, { status: 409 }))
-    .mockResolvedValueOnce(Response.json({ error: 'subject_changed', current: null }, { status: 409 }))
+    .mockResolvedValueOnce(
+      Response.json({ error: 'subject_changed', current: null }, { status: 409 }),
+    )
     .mockResolvedValueOnce(new Response(null, { status: 401 }))
   const data = mount(post)
   fireEvent.change(await screen.findByDisplayValue('初始'), { target: { value: '旧草稿' } })
@@ -190,7 +198,10 @@ it('isolates a draft when refresh finds another subject at the same revision', a
   await screen.findByText(/主体已变更/)
 })
 
-const page = { title: '笔记', fields: [{ key: 'text', type: 'text', label: '内容', required: true }] }
+const page = {
+  title: '笔记',
+  fields: [{ key: 'text', type: 'text', label: '内容', required: true }],
+}
 const target = 'notes/main/edit'
 async function openSettings() {
   await waitFor(() =>
@@ -286,7 +297,9 @@ it('locks writes on offline, requires readback, then clears cached inputs on acc
   await screen.findByText(/已断线/)
   expect((screen.getByText('保存设置') as HTMLButtonElement).disabled).toBe(true)
   fireEvent.click(screen.getByText('重新连接'))
-  await waitFor(() => expect((screen.getByText('保存设置') as HTMLButtonElement).disabled).toBe(false))
+  await waitFor(() =>
+    expect((screen.getByText('保存设置') as HTMLButtonElement).disabled).toBe(false),
+  )
   screen.getByDisplayValue('本地草稿')
   data['ports/console'] = { ports: [], contributions: [] }
   fireEvent.focus(window)
@@ -328,14 +341,29 @@ it('renders declarative text literally and isolates unknown renderers', async ()
   location.hash = ''
 })
 
-vi.mock('./Canvas', () => ({
-  Canvas: ({ layout }: { layout: ReturnType<typeof import('./Layout').useLayout> }) => (
-    <button onClick={() => layout.update({ viewport: { x: 0, y: 0, zoom: 2 } })}>
-      缩放 {layout.current?.viewport.zoom}
-    </button>
-  ),
-}))
-
+async function handshake() {
+  const frame = await waitFor(() => {
+    const el = document.querySelector('iframe')!
+    expect(el?.contentWindow).toBeTruthy()
+    return el
+  })
+  const send = vi.spyOn(frame.contentWindow!, 'postMessage')
+  window.dispatchEvent(
+    new MessageEvent('message', {
+      source: frame.contentWindow,
+      origin: 'null',
+      data: { type: 'aar:ready', launchId: 'demo' },
+    }),
+  )
+  const [init, , ports] = send.mock.calls[0] as unknown as [
+    { draft?: string },
+    string,
+    MessagePort[],
+  ]
+  const port = ports![0] as MessagePort
+  port.postMessage({ type: 'aar:mounted' })
+  return { frame, init, port }
+}
 it.each(['panel 409', 'ports/console', 'plugins/graph'])(
   'retains both drafts across %s until verified',
   async (failure) => {
@@ -343,6 +371,15 @@ it.each(['panel 409', 'ports/console', 'plugins/graph'])(
     const writes: string[] = []
     const current = { ...config, revision: 2 }
     const data = settings(async (path) => {
+      if (path.endsWith('ui-launch'))
+        return Response.json({
+          target: 'board',
+          launchToken: 'test',
+          launchId: 'demo',
+          entryUrl: '/api/plugin-ui/test/__aar_host__.html',
+          kind: 'panel',
+          digest: '1',
+        })
       if (path.endsWith('query'))
         return Response.json({ status: 'ok', settingsRevision: 1, values: { text: remote } })
       writes.push(path)
@@ -353,18 +390,23 @@ it.each(['panel 409', 'ports/console', 'plugins/graph'])(
       id: 'board',
       label: '画布',
       contract: 'Manager.UI.Panel',
-      renderer: 'plugin-canvas',
+      renderer: 'plugin-ui',
+      pluginId: 'board',
+      panel: { layout: 'workspace' },
     })
-    data['canvas/layout'] = {
-      subjectId: 'subject',
-      revision: 0,
-      nodes: {},
-      viewport: { x: 0, y: 0, zoom: 1 },
-    }
+    ;(data['plugins/graph'] as { packages: unknown[] }).packages.push({
+      manifest: { pluginId: 'board', parts: [] },
+      trusted: true,
+      effective: true,
+      grants: ['ui.execute'],
+      digest: '1',
+    })
     await openSettings()
     fireEvent.change(await screen.findByDisplayValue('已发布'), { target: { value: '本地' } })
     fireEvent.click(screen.getByRole('link', { name: '画布' }))
-    fireEvent.click(await screen.findByText('缩放 1'))
+    const first = await handshake()
+    first.port.postMessage({ type: 'aar:dirty', dirty: true, draft: 'zoom 2' })
+    await waitFor(() => expect(first.frame.dataset.dirty).toBe('true'))
     fireEvent.click(screen.getByRole('link', { name: '宿主恢复' }))
     await screen.findByText('启用')
     const saved = data[failure]
@@ -389,7 +431,7 @@ it.each(['panel 409', 'ports/console', 'plugins/graph'])(
     screen.getByDisplayValue('本地')
     fireEvent.click(screen.getByText('保留我的值'))
     fireEvent.click(screen.getByRole('link', { name: '画布' }))
-    await screen.findByText('缩放 2')
+    expect((await handshake()).init.draft).toBe('zoom 2')
     expect(writes).toEqual(failure === 'panel 409' ? ['/api/host/panels/canvas/enable'] : [])
     location.hash = ''
   },
@@ -410,7 +452,8 @@ it.each(['session', 'subject', 'binding'])(
     expect(document.querySelector('[data-dirty=true]')).toBeTruthy()
     const graph = data['plugins/graph'] as { bindings: { from: string }[]; subjectId: string }
     const saved = graph.bindings
-    if (loss === 'session') Object.assign(data['auth/session'] as object, { csrfToken: 'replacement' })
+    if (loss === 'session')
+      Object.assign(data['auth/session'] as object, { csrfToken: 'replacement' })
     if (loss === 'subject') {
       graph.subjectId = 'replacement'
       Object.assign(data['host/status'] as object, { subjectId: graph.subjectId })
@@ -707,7 +750,8 @@ it.each(['equal', 'assembly', 'limit', 'unknown'])(
           status: 'ok',
           values: {
             text:
-              commands.length && (mode === 'unknown' || (mode === 'assembly' && commands.length > 1))
+              commands.length &&
+              (mode === 'unknown' || (mode === 'assembly' && commands.length > 1))
                 ? '新值'
                 : '原值',
           },
@@ -774,7 +818,8 @@ it.each(['schema', 'digest', 'command', 'subject'])(
         catalog.contributions[0].page = { ...page, title: '已更换' }
       }
       if (loss === 'digest') graph.packages[0].digest = 'replacement'
-      if (loss === 'command') graph.bindings = graph.bindings.filter((l) => !l.from.endsWith('/command'))
+      if (loss === 'command')
+        graph.bindings = graph.bindings.filter((l) => !l.from.endsWith('/command'))
       if (loss === 'subject') {
         graph.subjectId = 'new'
         Object.assign(data['host/status'] as object, { subjectId: 'new' })
@@ -792,7 +837,9 @@ it.each(['schema', 'digest', 'command', 'subject'])(
 )
 
 it('marks only changed fields and clears a reverted draft without saving', async () => {
-  settings(async () => Response.json({ status: 'ok', values: { text: '原值' }, settingsRevision: 1 }))
+  settings(async () =>
+    Response.json({ status: 'ok', values: { text: '原值' }, settingsRevision: 1 }),
+  )
   await openSettings()
   const input = await screen.findByDisplayValue('原值')
   fireEvent.change(input, { target: { value: '修改' } })
@@ -1040,13 +1087,9 @@ it('uses distribution order and default, then declared order, independently of r
   data['ports/console'] = { ports: [], contributions: entries, navigation }
   await screen.findByText('page-c')
   expect(screen.getByRole('navigation').querySelectorAll('a').length).toBe(5)
-  expect([...screen.getByRole('navigation').querySelectorAll('a')].map((a) => a.textContent)).toEqual([
-    'd',
-    'b',
-    'a',
-    'c',
-    '设置',
-  ])
+  expect(
+    [...screen.getByRole('navigation').querySelectorAll('a')].map((a) => a.textContent),
+  ).toEqual(['d', 'b', 'a', 'c', '设置'])
   navigation.defaultPanel = 'missing'
   fireEvent.focus(window)
   await screen.findByText('page-d')
@@ -1123,25 +1166,6 @@ it.each([
         label: '独立面板',
       },
     ],
-  }
-  async function handshake() {
-    const frame = await waitFor(() => {
-      const el = document.querySelector('iframe')!
-      expect(el?.contentWindow).toBeTruthy()
-      return el
-    })
-    const send = vi.spyOn(frame.contentWindow!, 'postMessage')
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        source: frame.contentWindow,
-        origin: 'null',
-        data: { type: 'aar:ready', launchId: 'demo' },
-      }),
-    )
-    const [init, , ports] = send.mock.calls[0] as unknown as [{ draft?: string }, string, MessagePort[]]
-    const port = ports![0] as MessagePort
-    port.postMessage({ type: 'aar:mounted' })
-    return { frame, init, port }
   }
   const first = await handshake()
   first.port.postMessage({ type: 'aar:dirty', dirty: true, draft: 'local' })
@@ -1356,4 +1380,46 @@ it('guards back from explicit recovery to a different implicit default', async (
   expect(location.hash).toBe('#recovery')
   screen.getByDisplayValue('本地')
   history.replaceState(null, '', '/')
+})
+
+it('keeps settings and the draft open if a query is bound only on a sibling part', async () => {
+  const show = HTMLDialogElement.prototype.showModal
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true
+  }
+  try {
+    const data = settings(async () =>
+      Response.json({ status: 'ok', settingsRevision: 1, values: { text: '原文' } }),
+    )
+    const ports = data['ports/console'] as { contributions: unknown[] }
+    ports.contributions.push({
+      id: 'demo/main/show',
+      pluginId: 'demo',
+      renderer: 'plugin-ui',
+      label: '检查器',
+      contract: 'Manager.UI.Panel',
+    })
+    const graph = data['plugins/graph'] as { packages: unknown[]; bindings: unknown[] }
+    graph.packages.push({
+      manifest: {
+        pluginId: 'demo',
+        parts: [{ id: 'aux', ports: [{ id: 'read', contract: 'Host.Plugins.Query' }] }],
+      },
+      parts: [{ id: 'aux', effective: true }],
+      digest: '1',
+      trusted: true,
+      effective: true,
+      grants: ['ui.execute', 'host.plugins.read'],
+    })
+    graph.bindings.push({ from: 'host.console/p/query', to: 'demo/aux/read' })
+    await openSettings()
+    fireEvent.change(await screen.findByDisplayValue('原文'), { target: { value: '未完成' } })
+    fireEvent.click(screen.getByText('查看连接'))
+    await screen.findByText(/暂无可用的连接面板/)
+    fireEvent.click(screen.getByText('返回'))
+    expect(screen.getByDisplayValue('未完成')).toBeTruthy()
+  } finally {
+    HTMLDialogElement.prototype.showModal = show
+    location.hash = ''
+  }
 })

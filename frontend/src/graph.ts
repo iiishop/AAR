@@ -15,6 +15,7 @@ export type Contribution = {
   pluginId: string
   panel?: {
     order?: number
+    layout?: 'workspace' | 'page'
     ui?: UiBundle
     description?: string
     sections?: { title: string; text: string }[]
@@ -91,20 +92,12 @@ export type Action = {
   from?: string
   to?: string
 }
-export type Point = { x: number; y: number }
-export type Layout = {
-  subjectId: string
-  revision: number
-  nodes: Record<string, Point>
-  viewport: Point & { zoom: number }
-}
 export const edit = (g: Pick<Graph, 'subjectId' | 'revision'>) => ({
   expectedSubjectId: g.subjectId,
   expectedRevision: g.revision,
   changeId: crypto.randomUUID(),
 })
 export const linkId = (l: Link) => l.from + ' → ' + l.to
-export const nodeId = (p: Package) => (p.conflict ? 'conflict/' + p.relativePath : p.manifest.pluginId)
 export const owner = (key: string) => key.split('/')[0]
 export const setting = 'Manager.UI.SettingsPage'
 export function endpoints(g: Graph) {
@@ -120,7 +113,9 @@ export function live(g: Graph, key: string) {
     id === g.console.pluginId ||
     g.packages.some(
       (p) =>
-        p.manifest.pluginId === id && !p.conflict && p.parts.some((x) => x.id === part && x.effective),
+        p.manifest.pluginId === id &&
+        !p.conflict &&
+        p.parts.some((x) => x.id === part && x.effective),
     )
   )
 }
@@ -154,47 +149,4 @@ export const reasons: Record<string, string> = {
 }
 export function reason(key: string) {
   return Object.hasOwn(reasons, key) ? reasons[key] : key
-}
-export function mismatch(
-  g: Graph,
-  ports: Map<string, Port>,
-  start: string,
-  end: string,
-  replace?: Link,
-) {
-  const a = ports.get(start),
-    b = ports.get(end)
-  if (!a || !b) return '端口缺失'
-  if (a.direction === b.direction) return '方向相同，请选择另一侧'
-  if (a.contract !== b.contract) return '契约不符'
-  if (a.interaction !== b.interaction) return '交互方式不符'
-  if (a.scope !== b.scope) return '作用域不符'
-  const [from, to] = a.direction === 'output' ? [start, end] : [end, start]
-  if (g.bindings.some((x) => x.from === from && x.to === to)) return '已连接'
-  const pair = g.compatibility.find((x) => x.from === from && x.to === to)
-  if (!pair) return '无可用候选'
-  const why = pair.reason
-  if (why === 'version') return '版本不符 ' + a.version + ' / ' + b.version
-  if (why === 'permission')
-    return (
-      [start, end]
-        .flatMap((key) => {
-          const p = g.packages.find((x) => x.manifest.pluginId === owner(key))
-          if (!p) return []
-          const permission = ports.get(key)!.permission
-          return !p.trusted || !p.enabled || !p.grants.includes(permission)
-            ? [owner(key) + ' 未启用或缺少 ' + permission]
-            : []
-        })
-        .join('、') || '部件未启用'
-    )
-  if (why && !['manual_only', 'reserved', 'detached', 'capacity'].includes(why)) return reason(why)
-  for (const key of [start, end]) {
-    const used = g.bindings.filter(
-      (l) => (l.from === key || l.to === key) && (!replace || linkId(l) !== linkId(replace)),
-    )
-    if (used.length >= (ports.get(key)!.max ?? Infinity))
-      return reason('capacity') + ' · ' + used.map(linkId).join('、')
-  }
-  return ''
 }

@@ -67,7 +67,10 @@ async function mount(context: AarPluginUiContext) {
   )
   await waitFor(() => expect(launch).toBeDefined())
   call.mockClear()
-  function send(method: 'ports.query' | 'ports.command', params: Record<string, unknown>) {
+  function send(
+    method: 'ports.query' | 'ports.command' | 'navigation.reviewPlugin' | 'plugins.stageReview',
+    params: Record<string, unknown>,
+  ) {
     return dispatch({ type: 'aar:rpc', id: '1', method, params }, context, launch, signal, vi.fn())
   }
   return { call, send }
@@ -228,4 +231,37 @@ it('posts a generic command with the host CSRF header and ignores frame routing 
   } finally {
     vi.unstubAllGlobals()
   }
+})
+
+it('requires host approval for review and serializes stage requests without revealing a ticket', async () => {
+  const { call, send } = await mount(panel)
+  call.mockRejectedValueOnce(new Error('permission'))
+  await expect(send('navigation.reviewPlugin', { pluginId: 'demo' })).rejects.toThrow('permission')
+  expect(call.mock.calls[0]).toEqual([
+    'ports/ui-review',
+    signal,
+    { launchToken: 'token', pluginId: 'demo' },
+  ])
+  const file = new File(['{}'], 'aar-plugin.json')
+  let reject!: (reason: Error) => void
+  call.mockReturnValueOnce(
+    new Promise((_, fail) => {
+      reject = fail
+    }),
+  )
+  const params = { files: [{ file, path: file.name }], targetPort, launchToken: 'injected' }
+  const first = send('plugins.stageReview', params)
+  await expect(send('plugins.stageReview', params)).rejects.toThrow()
+  expect(call).toHaveBeenCalledTimes(2)
+  expect(call.mock.calls[1]).toEqual([
+    'ports/ui-stage',
+    signal,
+    expect.any(FormData),
+    true,
+    false,
+    { 'X-Aar-Ui-Launch': 'token', 'X-Aar-Ui-Port': targetPort },
+  ])
+  reject(new Error('permission'))
+  await expect(first).rejects.toThrow('permission')
+  expect(document.querySelector('dialog')).toBeNull()
 })

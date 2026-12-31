@@ -29,6 +29,7 @@ export type AarPluginUiContext = {
   kind: 'panel' | 'settings'
   subjectId: string
   revision: number
+  focus?: { pluginId: string; nonce: string }
   configRevision?: number
   hostInputs?: string[]
   settings?: SettingsHostState
@@ -55,7 +56,11 @@ type Change = {
   | { operation: 'restore-last-good'; payload: { confirm: true } }
 )
 export type StatusCall = StatusQuery | Rescan | Change
-export type SettingsQuery = { contract?: 'Host.Management.Query'; operation: 'get'; targetPort?: string }
+export type SettingsQuery = {
+  contract?: 'Host.Management.Query'
+  operation: 'get'
+  targetPort?: string
+}
 export type SettingsCommand = {
   contract?: 'Host.Management.Command'
   operation: 'save'
@@ -71,6 +76,21 @@ export type Query = SettingsQuery | (PortRequest & { contract?: 'Host.Management
 export type Command =
   | SettingsCommand
   | (PortRequest & Partial<Omit<SettingsCommand, 'operation' | 'targetPort' | 'payload'>>)
+export type ReviewResult = {
+  outcome: 'committed' | 'cancelled' | 'locate'
+  pluginId?: string
+  contributionId?: string
+}
+export type StageFile = { path: string; file: File }
+export type PluginsCall = {
+  contract: 'Host.Plugins.Query' | 'Host.Plugins.Command'
+  operation: 'snapshot' | 'preflight' | 'commit' | 'rescan' | 'save-layout'
+  targetPort?: string
+  expectedSubjectId?: string
+  expectedRevision?: number
+  changeId?: string
+  payload?: Record<string, unknown>
+}
 export type Choice = 'mine' | 'remote'
 export type UiEvent =
   | { type: 'settings-state'; state: SettingsHostState }
@@ -79,7 +99,10 @@ export type UiEvent =
 export interface AarPluginUiHost {
   readonly context: AarPluginUiContext
   subscribe(listener: (event: UiEvent) => void): () => void
+  plugins: { stageReview(files: StageFile[], targetPort?: string): Promise<ReviewResult> }
   ports: {
+    query<T>(params: PluginsCall & { contract: 'Host.Plugins.Query' }): Promise<T>
+    command<T>(params: PluginsCall & { contract: 'Host.Plugins.Command' }): Promise<T>
     query(params: StatusQuery): Promise<StatusSnapshot>
     command(params: Rescan): Promise<Status>
     command(params: Change): Promise<Config>
@@ -95,11 +118,15 @@ export interface AarPluginUiHost {
     reload(): Promise<void>
     save(): Promise<void>
   }
-  panel: { readonly draft?: string; setDirty(dirty: boolean, draft?: string): void }
+  panel: {
+    setImpacted(ids: string[]): void
+    readonly draft?: string
+    setDirty(dirty: boolean, draft?: string): void
+  }
   navigation: {
     openContribution(id: string): Promise<void>
     openRecovery(): Promise<void>
-    reviewPlugin(pluginId: string): Promise<void>
+    reviewPlugin(pluginId: string): Promise<ReviewResult>
     inspectPlugin(): Promise<void>
     requestFocusRecovery(): Promise<void>
   }
@@ -110,12 +137,13 @@ export interface AarPluginUiModule {
 }
 type Method = {
   [
-    K in 'ports' | 'settings' | 'navigation'
+    K in 'ports' | 'settings' | 'navigation' | 'plugins'
   ]: `${K}.${Exclude<string & keyof AarPluginUiHost[K], 'state'>}`
-}['ports' | 'settings' | 'navigation']
+}['ports' | 'settings' | 'navigation' | 'plugins']
 export type FrameMessage =
   | { type: 'aar:ready'; launchId: string }
   | { type: 'aar:mounted' }
+  | { type: 'aar:impact'; ids: string[] }
   | { type: 'aar:dirty'; dirty: boolean; draft?: string }
   | { type: 'aar:resize'; height: number }
   | { type: 'aar:shortcut'; key: 'save' }

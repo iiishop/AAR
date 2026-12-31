@@ -33,3 +33,19 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  canvas:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: plugins/canvas
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: git diff --exit-code -- ../../backend/plugins/official/manager/canvas/ui

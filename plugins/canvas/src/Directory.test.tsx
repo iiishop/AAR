@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, onTestFinished, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-library/react'
 import { Canvas } from './Canvas'
 import { directoryRows } from './Directory'
@@ -59,7 +59,15 @@ function board(g = graph, flags: Partial<Host> = {}) {
   return (
     <Canvas
       title="插件画布"
-      host={{ call, view: { graph: g }, run: vi.fn(), ...flags } as Host}
+      host={
+        {
+          call,
+          writable: true,
+          view: { graph: g, contributions: [], panelOverrides: {} },
+          run: vi.fn(),
+          ...flags,
+        } as Host
+      }
       g={g}
       open={vi.fn()}
       setImpacted={vi.fn()}
@@ -330,23 +338,8 @@ it('reveals a focused row only when new drop feedback clips it', () => {
 })
 
 it('reveals the matching original after staged conflict cleanup without clearing search', async () => {
-  const dialog = HTMLDialogElement.prototype
-  const { showModal, close } = dialog
-  onTestFinished(() => void Object.assign(dialog, { showModal, close }))
-  dialog.showModal = function () {
-    this.open = true
-  }
-  dialog.close = function () {
-    this.open = false
-  }
-  const staged = {
-    stageId: 'duplicate',
-    targetPath: 'plugins/a',
-    manifest: { ...graph.packages[1].manifest, permissions: [] },
-    conflict: true,
-  }
-  call.mockResolvedValueOnce(staged).mockResolvedValueOnce({})
-  const { container } = render(board())
+  const review = vi.fn().mockResolvedValue({ outcome: 'locate', pluginId: 'one' })
+  const { container } = render(board(graph, { review }))
   query('team')
   const original = button(/记录 · one/),
     reveal = vi.fn()
@@ -356,9 +349,8 @@ it('reveals the matching original after staged conflict cleanup without clearing
     webkitRelativePath: 'a/aar-plugin.json',
   })
   fireEvent.change(container.querySelector('input[type=file]')!, { target: { files: [file] } })
-  fireEvent.click(await screen.findByText('定位原包'))
   await waitFor(() => expect(reveal).toHaveBeenCalledWith({ block: 'nearest' }))
-  expect(call.mock.calls.map((c) => c[0])).toEqual(['plugins/stage', 'plugins/stage/duplicate'])
+  expect(review).toHaveBeenCalledWith([{ path: 'aar-plugin.json', file }])
   expect(search().value).toBe('team')
   expect(document.activeElement).toBe(original)
   expect(original.getAttribute('aria-current')).toBe('true')

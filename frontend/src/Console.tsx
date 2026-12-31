@@ -1,14 +1,5 @@
 import { Info } from './Info'
-import {
-  Component,
-  lazy,
-  Suspense,
-  useLayoutEffect,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react'
+import { Component, useLayoutEffect, useEffect, useRef, useState, type ReactNode } from 'react'
 import { LogOut, ShieldCheck, Settings2, SlidersHorizontal } from 'lucide-react'
 import { Brand } from './Brand'
 import { Recovery } from './Recovery'
@@ -17,10 +8,8 @@ import { Settings } from './Settings'
 import { connected, pagePackage, type Draft } from './useSettings'
 import { Frame } from './pluginUi/Frame'
 import { PluginLaunch, launchScope } from './pluginUi/Launch'
-import { useLayout } from './Layout'
-import { setting, type Contribution, type Graph } from './graph'
+import { endpoints, live, setting, type Contribution, type Graph } from './graph'
 
-const Canvas = lazy(() => import('./Canvas').then((m) => ({ default: m.Canvas })))
 class Boundary extends Component<{ children: ReactNode }> {
   state = { failed: false }
   static getDerivedStateFromError() {
@@ -38,7 +27,24 @@ class Boundary extends Component<{ children: ReactNode }> {
 }
 const href = (id: string) => '#/' + encodeURIComponent(id)
 const isPanel = (c: Contribution) => c.contract === 'Manager.UI.Panel'
-const isCanvas = (c: Contribution) => isPanel(c) && c.renderer === 'plugin-canvas'
+type Focus = { pluginId: string; nonce: string; target: string }
+function providers(items: Contribution[], graph?: Graph | null) {
+  if (!graph?.console) return []
+  const ports = endpoints(graph)
+  return items.filter(
+    (c) =>
+      isPanel(c) &&
+      c.renderer === 'plugin-ui' &&
+      launchScope(graph, c.pluginId, c.id) &&
+      graph.bindings.some(
+        ({ from, to }) =>
+          from.startsWith(graph.console.pluginId + '/') &&
+          to.slice(0, to.lastIndexOf('/')) === c.id.slice(0, c.id.lastIndexOf('/')) &&
+          ports.get(to)?.contract === 'Host.Plugins.Query' &&
+          live(graph, to),
+      ),
+  )
+}
 function Navigation({
   lastPage,
   items,
@@ -84,7 +90,9 @@ function Navigation({
           title="更多页面"
           trigger="更多"
           className={
-            panels.some((x) => !visible.includes(x) && impacted.includes(x.id)) ? 'atRisk' : undefined
+            panels.some((x) => !visible.includes(x) && impacted.includes(x.id))
+              ? 'atRisk'
+              : undefined
           }
         >
           <div className="morePages">{panels.filter((x) => !visible.includes(x)).map(link)}</div>
@@ -93,7 +101,9 @@ function Navigation({
       <a
         aria-label="设置"
         className={affected.length ? 'atRisk settingsLink' : 'settingsLink'}
-        href={pages.length ? href(pages.find((c) => c.id === lastPage)?.id ?? pages[0].id) : '#settings'}
+        href={
+          pages.length ? href(pages.find((c) => c.id === lastPage)?.id ?? pages[0].id) : '#settings'
+        }
         aria-current={
           route === '#settings' || pages.some((c) => href(c.id) === route) ? 'page' : undefined
         }
@@ -138,7 +148,8 @@ function Shell({ host }: { host: Host }) {
   const [pinnedRoute, setPinnedRoute] = useState<string>()
   const [editedPanel, setEditedPanel] = useState<string>()
   const [checking, setChecking] = useState(false)
-  const [focus, setFocus] = useState<string>()
+  const [focus, setFocus] = useState<Focus>()
+  const [choosing, choose] = useState<string>()
   const g = host.view?.graph
   const navigation = host.view?.ports?.navigation
   const priority = new Map(navigation?.panelOrder?.map((id, i) => [id, i]))
@@ -154,8 +165,8 @@ function Shell({ host }: { host: Host }) {
         (a.panel?.order ?? 100) - (b.panel?.order ?? 100) ||
         (a.id === b.id ? 0 : a.id < b.id ? -1 : 1),
     )
-  const canvas = items.find(isCanvas)
-  const home = items.find((c) => isPanel(c) && c.id === navigation?.defaultPanel) ?? items.find(isPanel)
+  const home =
+    items.find((c) => isPanel(c) && c.id === navigation?.defaultPanel) ?? items.find(isPanel)
   const defaultRoute = home ? href(home.id) : '#recovery'
   const route = hash || pinnedRoute || defaultRoute
   const previous = useRef(hash)
@@ -188,7 +199,6 @@ function Shell({ host }: { host: Host }) {
       if (route === '#settings') location.replace(href(current.id))
     }
   }, [current?.id, route])
-  const showCanvas = !!(current && isCanvas(current) && g)
   const suspendedPanel =
     editedPanel === route &&
     route !== '#recovery' &&
@@ -198,7 +208,7 @@ function Shell({ host }: { host: Host }) {
   const showHost =
     route === '#recovery' ||
     !host.view?.ports ||
-    (!g && (!current || isCanvas(current) || current.renderer === 'plugin-ui'))
+    (!g && (!current || current.renderer === 'plugin-ui'))
   const open = (id: string) => {
     location.hash = href(id)
   }
@@ -234,9 +244,16 @@ function Shell({ host }: { host: Host }) {
       window.removeEventListener('beforeunload', guard)
     }
   }, [])
+  const choices = host.stale ? [] : providers(items, g)
+  function inspect(pluginId: string, provider: Contribution) {
+    choose(undefined)
+    setFocus({ pluginId, target: provider.id, nonce: crypto.randomUUID() })
+    open(provider.id)
+  }
   useEffect(() => {
-    if (!showCanvas) setFocus(undefined)
-  }, [showCanvas])
+    choose(undefined)
+    setFocus((prev) => (prev && href(prev.target) === route ? prev : undefined))
+  }, [route])
   return (
     <>
       <header className="line">
@@ -265,6 +282,30 @@ function Shell({ host }: { host: Host }) {
           退出登录
         </button>
       </header>
+      {choosing && (
+        <dialog
+          aria-label="查看连接"
+          ref={(el) => {
+            if (el && !el.open) el.showModal()
+          }}
+          onCancel={() => choose(undefined)}
+        >
+          <h2>查看连接</h2>
+          {choices.length ? (
+            choices.map((c) => (
+              <button className="provider" key={c.id} onClick={() => inspect(choosing, c)}>
+                {c.label}
+                <small>{c.id}</small>
+              </button>
+            ))
+          ) : (
+            <p>
+              暂无可用的连接面板。<a href="#recovery">打开宿主恢复</a>
+            </p>
+          )}
+          <button onClick={() => choose(undefined)}>返回</button>
+        </dialog>
+      )}
       {host.stale && (
         <div className="actions warn global" role="alert">
           已断线，数据可能过期 · 最后确认 {host.checked.toLocaleString()}
@@ -288,7 +329,6 @@ function Shell({ host }: { host: Host }) {
           <section className="settingsEmpty">
             <SlidersHorizontal />
             <h2>暂无插件设置</h2>
-            {canvas && <a href={href(canvas.id)}>打开{canvas.label}</a>}
           </section>
         </main>
       ) : !current ? (
@@ -304,7 +344,7 @@ function Shell({ host }: { host: Host }) {
             入口可能已断开、停用或撤权。请检查插件连接或<a href="#recovery">打开宿主恢复</a>。
           </p>
         </main>
-      ) : isPanel(current) && !isCanvas(current) && current.renderer !== 'plugin-ui' ? (
+      ) : isPanel(current) && current.renderer !== 'plugin-ui' ? (
         <Panel item={current} />
       ) : null}
       {host.view && (
@@ -317,12 +357,10 @@ function Shell({ host }: { host: Host }) {
           host={host}
           current={current}
           checking={checking}
-          focus={focus}
-          open={open}
+          focus={focus?.target === current?.id ? focus : undefined}
           inspect={(id) => {
-            setFocus(id)
-            if (canvas) open(canvas.id)
-            else location.hash = 'recovery'
+            if (choices.length === 1) inspect(id, choices[0])
+            else choose(id)
           }}
         />
       )}
@@ -339,7 +377,6 @@ function Workspace({
   current,
   checking,
   focus,
-  open,
   inspect,
 }: {
   host: Host
@@ -350,11 +387,9 @@ function Workspace({
   items: Contribution[]
   current?: Contribution
   checking: boolean
-  focus?: string
-  open: (id: string) => void
+  focus?: Focus
   inspect: (id: string) => void
 }) {
-  const layout = useLayout(host)
   function editor(item: Contribution, graph: Graph) {
     const pkg = pagePackage(graph, item.id, item.pluginId)
     if (!pkg) return null
@@ -409,24 +444,10 @@ function Workspace({
   }, [ports, graph, status.config?.safeMode])
   return (
     <>
-      <span hidden data-dirty={layout.dirty} />
-      {graph && current && isCanvas(current) && (
-        <Boundary key={current.id}>
-          <Suspense fallback={<div className="empty">加载画布…</div>}>
-            <Canvas
-              setImpacted={setImpacted}
-              title={current.label}
-              focus={focus}
-              g={graph}
-              layout={layout}
-              host={host}
-              open={open}
-            />
-          </Suspense>
-        </Boundary>
-      )}
       <PluginPanel
-        key={route}
+        route={route}
+        focus={focus}
+        onImpact={(ids) => setImpacted(items.filter((c) => ids.includes(c.id)).map((c) => c.id))}
         onDraftStart={onDraftStart}
         host={host}
         current={current}
@@ -454,7 +475,8 @@ function Workspace({
                     <span>
                       {c.label}
                       {items.some(
-                        (other) => other !== c && other.contract === setting && other.label === c.label,
+                        (other) =>
+                          other !== c && other.contract === setting && other.label === c.label,
                       ) && (
                         <small>
                           {c.pluginId} · {c.id.split('/').slice(1).join('/')}
@@ -473,9 +495,11 @@ function Workspace({
   )
 }
 
-// Keep only the current route's opaque draft. Missing authorities suspend the
-// frame; affirmative changes must evict the draft even during a partial read.
+// A workspace can suspend across routes. Ordinary panel drafts end on confirmed departure.
 function PluginPanel({
+  route,
+  focus,
+  onImpact,
   onDraftStart,
   host,
   current,
@@ -483,56 +507,80 @@ function PluginPanel({
   inspect,
 }: {
   host: Host
+  route: string
+  focus?: Focus
+  onImpact: (ids: string[]) => void
   onDraftStart: () => void
   current?: Contribution
   checking: boolean
   inspect: (id: string) => void
 }) {
   const { graph, status, ports, panels } = host.view!
-  const [draft, setDraft] = useState<{
+  type PanelDraft = {
+    workspace: boolean
+    route: string
     target: string
     pluginId: string
     scope: string
     value: string
-  }>()
-  const invalid =
-    draft &&
-    (status.config?.safeMode ||
-      status.config?.panelOverrides?.[draft.target] === false ||
-      panels?.some((p) => p.panelId === draft.target && !p.active) ||
-      (ports &&
-        (current?.id !== draft.target ||
-          current.pluginId !== draft.pluginId ||
-          current.renderer !== 'plugin-ui')) ||
-      (graph && launchScope(graph, draft.pluginId, draft.target)?.key !== draft.scope))
+  }
+  const [drafts, setDrafts] = useState(new Map<string, PanelDraft>())
+  const workspace = current?.panel?.layout === 'workspace'
+  function valid(d: PanelDraft) {
+    return (
+      (d.workspace || d.route === route) &&
+      !status.config?.safeMode &&
+      status.config?.panelOverrides?.[d.target] !== false &&
+      !panels?.some((p) => p.panelId === d.target && !p.active) &&
+      (!ports ||
+        ports.contributions.some(
+          (c) => c.id === d.target && c.pluginId === d.pluginId && c.renderer === 'plugin-ui',
+        )) &&
+      (!graph || launchScope(graph, d.pluginId, d.target)?.key === d.scope)
+    )
+  }
+  const kept = [...drafts].filter(([, d]) => valid(d))
   useLayoutEffect(() => {
-    if (invalid) setDraft(undefined)
-  }, [invalid])
-  const retained = invalid ? undefined : draft
-  if (!retained && current?.renderer !== 'plugin-ui') return null
+    if (kept.length !== drafts.size) setDrafts(new Map(kept))
+  }, [drafts, ports, status, graph, panels, route])
+  const retained = kept.find(([key]) => key === current?.id)?.[1]
   return (
     <>
-      {retained && <span hidden data-route-dirty="true" data-dirty="true" />}
+      {kept.map(([key, d]) => (
+        <span key={key} hidden data-route-dirty={!d.workspace} data-dirty="true" />
+      ))}
       {graph && current?.renderer === 'plugin-ui' && !checking && !host.stale && (
-        <main className="wrap">
-          <h1 className="heading">{current.label}</h1>
+        <main className={workspace ? 'workspace' : 'wrap'}>
+          {!workspace && <h1 className="heading">{current.label}</h1>}
           <Boundary key={current.id}>
             <PluginLaunch host={host} item={current}>
               {(launch) => (
                 <Frame
+                  workspace={workspace}
+                  onImpact={onImpact}
                   launch={launch}
                   draft={retained?.value}
                   onDraftStart={onDraftStart}
                   onDraft={(value) => {
                     const scope = launchScope(graph, current.pluginId, current.id)
-                    setDraft(
-                      value !== undefined && scope
-                        ? { target: current.id, pluginId: current.pluginId, scope: scope.key, value }
-                        : undefined,
-                    )
+                    setDrafts((previous) => {
+                      const next = new Map(previous)
+                      if (value !== undefined && scope)
+                        next.set(current.id, {
+                          workspace,
+                          route,
+                          target: current.id,
+                          pluginId: current.pluginId,
+                          scope: scope.key,
+                          value,
+                        })
+                      else next.delete(current.id)
+                      return next
+                    })
                   }}
                   inspect={() => inspect(current.pluginId)}
                   context={{
+                    focus: focus && { pluginId: focus.pluginId, nonce: focus.nonce },
                     target: current.id,
                     pluginId: current.pluginId,
                     label: current.label,

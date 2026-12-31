@@ -21,6 +21,16 @@ const page = { icon: SlidersHorizontal, short: '设置页', description: '提供
 const read = { icon: BookOpen, short: '读取设置', description: '读取此插件的设置' }
 const write = { icon: FilePenLine, short: '保存设置', description: '保存此插件的设置' }
 const edit = { icon: Database, short: '读写本插件设置', description: '读写此插件的设置' }
+const pluginsRead = {
+  icon: BookOpen,
+  short: '读取插件图',
+  description: '读取插件目录、授权、连接和布局',
+}
+const pluginsManage = {
+  icon: Database,
+  short: '管理插件',
+  description: '暂存插件、扫描目录、修改连接与布局、启停插件、撤权和卸载',
+}
 const statusRead = {
   icon: BookOpen,
   short: '读取宿主状态',
@@ -39,6 +49,10 @@ const events = {
 
 export function portDisplay(contract: string) {
   switch (contract) {
+    case 'Host.Plugins.Query':
+      return pluginsRead
+    case 'Host.Plugins.Command':
+      return pluginsManage
     case 'Manager.UI.Panel':
       return panel
     case 'Manager.UI.SettingsPage':
@@ -58,6 +72,8 @@ export function portDisplay(contract: string) {
 
 function scope(port: Port): Capability {
   const input = port.direction === 'input'
+  if (input && port.contract === 'Host.Plugins.Query') return pluginsRead
+  if (input && port.contract === 'Host.Plugins.Command') return pluginsManage
   if (input && port.contract === 'Host.Status.Query') return statusRead
   if (input && port.contract === 'Host.Status.Command') return statusManage
   if (input && port.contract === 'Host.Management.Query') return read

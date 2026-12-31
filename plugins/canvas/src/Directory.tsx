@@ -630,6 +630,7 @@ export function Directory({
 export function Details({
   g,
   id,
+  locked,
   install,
   plan,
   pick,
@@ -638,6 +639,7 @@ export function Details({
 }: {
   g: Graph
   id: string
+  locked?: boolean
   install: (p: Package) => void
   plan: (title: string, ...actions: Action[]) => void
   pick: (key: string) => void
@@ -652,7 +654,9 @@ export function Details({
     !p?.conflict &&
     (only ? linkId(l) === linkId(only) : owner(l.from) === pluginId || owner(l.to) === pluginId)
   const lifecycle = (title: string, kind: string, part?: string) => (
-    <button onClick={() => plan(title, { kind, pluginId, part })}>{title}</button>
+    <button disabled={locked} onClick={() => plan(title, { kind, pluginId, part })}>
+      {title}
+    </button>
   )
   const ports = endpoints(g)
   const parts = p?.manifest.parts ?? (id === g.console.pluginId ? g.console.parts : [])
@@ -711,7 +715,7 @@ export function Details({
                   .map((x) => <code key={x.relativePath}>{x.relativePath}</code>)}
               <div className="actions">
                 {!p.conflict && (
-                  <button className="primary" onClick={() => install(p)}>
+                  <button disabled={locked} className="primary" onClick={() => install(p)}>
                     核对安装与授权
                   </button>
                 )}
@@ -754,6 +758,7 @@ export function Details({
                   {part.ports.map((x) => (
                     <button
                       className="plain"
+                      disabled={locked}
                       key={x.id}
                       onClick={() => pick(id + '/' + part.id + '/' + x.id)}
                     >
@@ -771,9 +776,18 @@ export function Details({
           <Route graph={g} link={{ from, to }} connected />
           {(!live(g, from) || !live(g, to)) && <div className="warn">已绑定，未生效</div>}
           <div className="actions">
-            <button onClick={() => plan('确认断开', { kind: 'disconnect', from, to })}>断开</button>
-            <button onClick={() => rewire({ from, to }, from)}>改接输入</button>
-            <button onClick={() => rewire({ from, to }, to)}>改接输出</button>
+            <button
+              disabled={locked}
+              onClick={() => plan('确认断开', { kind: 'disconnect', from, to })}
+            >
+              断开
+            </button>
+            <button disabled={locked} onClick={() => rewire({ from, to }, from)}>
+              改接输入
+            </button>
+            <button disabled={locked} onClick={() => rewire({ from, to }, to)}>
+              改接输出
+            </button>
           </div>
         </div>
       ))}
@@ -782,7 +796,10 @@ export function Details({
           <b>{portDisplay(ports.get(from)?.contract ?? ports.get(to)?.contract ?? from).short}</b>
           保留的选择 · 未生效，占用自动连接名额 · {reason(r)}
           <Route graph={g} link={{ from, to }} removed />
-          <button onClick={() => plan('释放选择', { kind: 'disconnect', from, to })}>
+          <button
+            disabled={locked}
+            onClick={() => plan('释放选择', { kind: 'disconnect', from, to })}
+          >
             释放选择
           </button>
         </div>
@@ -792,7 +809,10 @@ export function Details({
           <div className="binding" key={from + to}>
             <b>{portDisplay(ports.get(from)?.contract ?? ports.get(to)?.contract ?? from).short}</b>
             已主动断开 <Route graph={g} link={{ from, to }} removed />
-            <button onClick={() => plan('确认连接', { kind: 'connect', from, to })}>
+            <button
+              disabled={locked}
+              onClick={() => plan('确认连接', { kind: 'connect', from, to })}
+            >
               重新连接
             </button>
           </div>

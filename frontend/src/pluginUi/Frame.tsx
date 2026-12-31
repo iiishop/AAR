@@ -8,6 +8,8 @@ import { dispatch, type Controls } from './rpc'
 type Props = {
   launch: Launch
   context: AarPluginUiContext
+  workspace?: boolean
+  onImpact?: (ids: string[]) => void
   draft?: string
   onDraftStart?: () => void
   onDraft?: (value?: string) => void
@@ -43,13 +45,23 @@ export function Frame(props: Props) {
       if (signal.aborted) return
       const { launch, context, controls, inspect } = current.current
       switch (data?.type) {
+        case 'aar:impact':
+          if (
+            context.kind === 'panel' &&
+            Array.isArray(data.ids) &&
+            data.ids.every((id) => typeof id === 'string')
+          )
+            current.current.onImpact?.(data.ids)
+          break
         case 'aar:dirty':
           if (frame.current && context.kind === 'panel' && typeof data.dirty === 'boolean') {
             frame.current.dataset.dirty = String(data.dirty)
-            frame.current.dataset.routeDirty = String(data.dirty)
             if (data.dirty) current.current.onDraftStart?.()
             const valid =
               data.dirty && typeof data.draft === 'string' && data.draft.length <= 2 * 1024 * 1024
+            frame.current.dataset.routeDirty = String(
+              data.dirty && !(current.current.workspace && valid),
+            )
             current.current.onDraft?.(valid ? data.draft : undefined)
           }
           break
@@ -60,7 +72,8 @@ export function Frame(props: Props) {
           fail()
           break
         case 'aar:resize':
-          if (Number.isFinite(data.height)) resize(Math.min(4096, Math.max(48, data.height)))
+          if (!current.current.workspace && Number.isFinite(data.height))
+            resize(Math.min(4096, Math.max(48, data.height)))
           break
         case 'aar:shortcut':
           if (data.key === 'save') void controls?.save()
@@ -117,6 +130,7 @@ export function Frame(props: Props) {
     }
     window.addEventListener('message', ready)
     return () => {
+      current.current.onImpact?.([])
       controller.abort()
       clearTimeout(timer)
       window.removeEventListener('message', ready)
@@ -129,12 +143,17 @@ export function Frame(props: Props) {
     <iframe
       ref={frame}
       data-dirty={props.draft !== undefined || undefined}
-      data-route-dirty={props.draft !== undefined || undefined}
+      data-route-dirty={(!props.workspace && props.draft !== undefined) || undefined}
       sandbox="allow-scripts allow-forms"
       referrerPolicy="no-referrer"
       title={context.label}
       src={ticket.entryUrl}
-      style={{ display: 'block', width: '100%', height, border: 0 }}
+      style={{
+        display: 'block',
+        width: '100%',
+        height: props.workspace ? '100%' : height,
+        border: 0,
+      }}
     />
   )
 }

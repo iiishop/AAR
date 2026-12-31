@@ -72,6 +72,51 @@ export function dispatch(
       (typeof targetPort !== 'string' || !targetPort.startsWith(context.pluginId + '/'))
     )
       return reject()
+    if (contract === 'Host.Plugins.Query' || contract === 'Host.Plugins.Command') {
+      const query = contract === 'Host.Plugins.Query'
+      if (query !== (method === 'ports.query')) return reject()
+      if ((query && operation === 'snapshot') || (!query && operation === 'rescan'))
+        return launch.call(contract, { contract, operation, targetPort }, signal)
+      if (
+        expectedSubjectId !== context.subjectId ||
+        !revision(expectedRevision) ||
+        typeof changeId !== 'string' ||
+        !record(payload) ||
+        !json(payload)
+      )
+        return reject()
+      const base = {
+        contract,
+        targetPort,
+        expectedSubjectId: context.subjectId,
+        expectedRevision,
+        changeId,
+      } as const
+      if (!query && operation === 'save-layout')
+        return launch.call(
+          contract,
+          { ...base, operation, payload: { nodes: payload.nodes, viewport: payload.viewport } },
+          signal,
+        )
+      const { actions } = payload
+      if (
+        operation !== (query ? 'preflight' : 'commit') ||
+        !Array.isArray(actions) ||
+        !actions.every(
+          (a) =>
+            record(a) &&
+            a.stageId == null &&
+            typeof a.kind === 'string' &&
+            ['connect', 'disconnect', 'enable', 'disable', 'revoke', 'uninstall'].includes(a.kind),
+        )
+      )
+        return reject()
+      return launch.call(
+        contract,
+        { ...base, operation: query ? 'preflight' : 'commit', payload: { actions } },
+        signal,
+      )
+    }
     if (method === 'ports.query' && contract === 'Host.Status.Query' && operation === 'snapshot')
       return launch.call(contract, { contract, operation, targetPort }, signal)
     if (method === 'ports.command' && contract === 'Host.Status.Command') {
@@ -92,7 +137,11 @@ export function dispatch(
         changeId,
       } as const
       const { panelId, enabled, credentials, confirm } = payload
-      if (operation === 'toggle-panel' && typeof panelId === 'string' && typeof enabled === 'boolean')
+      if (
+        operation === 'toggle-panel' &&
+        typeof panelId === 'string' &&
+        typeof enabled === 'boolean'
+      )
         return launch.call(contract, { ...base, operation, payload: { panelId, enabled } }, signal)
       if (operation === 'set-safe-mode' && typeof enabled === 'boolean')
         return launch.call(contract, { ...base, operation, payload: { enabled } }, signal)
@@ -172,7 +221,19 @@ export function dispatch(
   if (method === 'navigation.openContribution' && typeof p.id === 'string')
     return launch.navigate(method, p.id)
   if (method === 'navigation.reviewPlugin' && typeof p.pluginId === 'string')
-    return launch.navigate(method, p.pluginId)
+    return launch.review(signal, p.pluginId)
+  if (method === 'plugins.stageReview') {
+    const { files, targetPort } = p
+    if (
+      !Array.isArray(files) ||
+      files.length > 256 ||
+      !files.every((f) => record(f) && typeof f.path === 'string' && f.file instanceof File) ||
+      (targetPort !== undefined &&
+        (typeof targetPort !== 'string' || !targetPort.startsWith(context.pluginId + '/')))
+    )
+      return reject()
+    return launch.review(signal, files, targetPort)
+  }
   if (method === 'navigation.inspectPlugin') return inspect()
   if (method === 'navigation.requestFocusRecovery')
     return document.querySelector<HTMLElement>('header a.restore')?.focus()

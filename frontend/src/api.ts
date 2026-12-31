@@ -1,4 +1,4 @@
-import type { Contribution, Graph, Layout } from './graph'
+import type { Contribution, Graph } from './graph'
 export type Session = { csrfToken: string; expiresAt: string }
 export type Credential = { key: string; provider: string; referenceId: string; label: string }
 export type Config = {
@@ -47,7 +47,7 @@ export class Rejection extends Error {
   constructor(
     readonly status: number,
     code: string,
-    readonly current?: Config | Layout | (SettingsResult & { revision: number }),
+    readonly current?: Config | (SettingsResult & { revision: number }),
     readonly cycle?: string[],
   ) {
     super(code)
@@ -60,6 +60,7 @@ export async function request<T>(
   body?: object,
   csrf?: string,
   remove = false,
+  headers?: Record<string, string>,
 ): Promise<T> {
   const response = await fetch('/api/' + path, {
     signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
@@ -67,6 +68,7 @@ export async function request<T>(
     redirect: 'error',
     method: remove ? 'DELETE' : body ? 'POST' : 'GET',
     headers: {
+      ...headers,
       ...(body && !(body instanceof FormData) && { 'Content-Type': 'application/json' }),
       ...(csrf && { 'X-Aar-Csrf': csrf }),
     },
@@ -86,18 +88,14 @@ export async function snapshot(signal: AbortSignal) {
     if (error instanceof Rejection && error.status === 401) throw error
     return null
   }
-  const [ports, result, graph, layout] = await Promise.all([
+  const [ports, result, graph] = await Promise.all([
     request<Ports>('ports/console', signal).catch(optional),
     request<{ revision: number | null; panels: Panel[] }>('host/panels', signal).catch(optional),
     request<Graph>('plugins/graph', signal).catch(optional),
-    request<Layout>('canvas/layout', signal).catch(optional),
   ])
-  if (
-    (graph && graph.subjectId !== status.subjectId) ||
-    (layout && layout.subjectId !== status.subjectId)
-  )
-    throw new Rejection(409, 'subject_changed')
-  const panels = result && result.revision === (status.config?.revision ?? null) ? result.panels : null
-  return { status, graph, layout, ports: result && !panels ? null : ports, panels }
+  if (graph && graph.subjectId !== status.subjectId) throw new Rejection(409, 'subject_changed')
+  const panels =
+    result && result.revision === (status.config?.revision ?? null) ? result.panels : null
+  return { status, graph, ports: result && !panels ? null : ports, panels }
 }
 export type Snapshot = Awaited<ReturnType<typeof snapshot>>

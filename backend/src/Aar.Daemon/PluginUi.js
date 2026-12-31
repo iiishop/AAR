@@ -15,7 +15,11 @@ function initialize(message) {
   const listeners = new Set()
   const send = value => { if (!disposed) port.postMessage(value) }
   const fail = error => send({ type: 'aar:error', message: String(error?.message ?? error).slice(0, 512) })
-  window.addEventListener('error', event => fail(event.error ?? event.message))
+  window.addEventListener('error', event => {
+    // The browser defers remaining ResizeObserver notifications to the next frame.
+    if (!event.error && event.message === 'ResizeObserver loop completed with undelivered notifications.') return
+    fail(event.error ?? event.message)
+  })
   window.addEventListener('unhandledrejection', event => fail(event.reason))
   window.addEventListener('keydown', event => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {

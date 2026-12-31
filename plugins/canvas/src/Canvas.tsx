@@ -31,7 +31,7 @@ import { routeWires } from './routing'
 import { wireChanges } from './wireChanges'
 import { Card, Wire, Flag } from './Nodes'
 import { Directory, Details, directoryRows, useDirectoryReturn } from './Directory'
-import { ImportButtons, Installer, useImport } from './Install'
+import { ImportButtons, Manual, useImport } from './Install'
 import { Preview, pages, type Plan } from './Preview'
 import type { Host } from './useHost'
 
@@ -42,7 +42,7 @@ type Props = {
   g: Graph
   layout: LayoutState
   title: string
-  focus?: string
+  focus?: { pluginId: string; nonce: string }
   open: (id: string) => void
   setImpacted: (ids: string[]) => void
 }
@@ -113,8 +113,8 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
   const [coords, move] = useState(() => positions(g, layout.current?.nodes ?? {}))
   const ports = useMemo(() => endpoints(g), [g])
   const [measurements, measure] = useState<Record<string, Node['measured']>>({})
-  const active = host.view?.ports?.contributions.find((x) => x.id === added)
-  const locked = host.busy || host.stale
+  const active = host.view?.contributions.find((x) => x.id === added)
+  const locked = !host.writable || host.busy || host.stale
   const back = useRef<HTMLButtonElement>(null)
   function fit() {
     return flow.fitView({
@@ -194,11 +194,11 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
   const consumed = useRef<string | undefined>(undefined)
   useEffect(() => {
     if (!focus) consumed.current = undefined
-    else if (initialized && consumed.current !== focus) {
-      consumed.current = focus
-      locate(focus)
-      show(focus)
-      directory.revealOnReturn(focus)
+    else if (initialized && consumed.current !== focus.nonce) {
+      consumed.current = focus.nonce
+      locate(focus.pluginId)
+      show(focus.pluginId)
+      directory.revealOnReturn(focus.pluginId)
     }
   }, [focus, initialized])
   function clear() {
@@ -327,7 +327,8 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
           ? document.querySelectorAll<HTMLButtonElement>('.wide button')[resumeButton.current.index]
           : null
       if (trigger && trigger.textContent === resumeButton.current.label) trigger.focus()
-      else back.current?.focus({ preventScroll: true })
+      else if (navigator.userActivation?.hasBeenActive !== false)
+        back.current?.focus({ preventScroll: true })
       return
     }
     directory.restore()
@@ -337,6 +338,12 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
     original.current = id
     locate(id)
   }
+  useEffect(() => {
+    if (!state.item) return
+    if (state.item.outcome === 'committed') done(state.item.contributionId)
+    if (state.item.outcome === 'locate' && state.item.pluginId) locateOriginal(state.item.pluginId)
+    state.receive(undefined)
+  }, [state.item])
   // Wait until the modal has released focus. A filtered-out target stays filtered.
   useEffect(() => {
     if (state.item || !original.current) return
@@ -579,7 +586,7 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
             装配 r{g.revision}　│　{g.bindings.length} 条绑定
           </small>
         </div>
-        {layout.controls}
+        {host.writable ? layout.controls : <small>只读 · 未连接管理端口</small>}
       </div>
       <div
         className={'work ' + (drag ? 'dragging' : '')}
@@ -640,7 +647,7 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
             scanFailed={state.scanFailed}
             locked={locked || state.loading}
           />
-          <ImportButtons state={state} host={host} />
+          {host.writable && <ImportButtons state={state} host={host} />}
         </div>
         {wide && (
           <div className="rail wide">
@@ -688,6 +695,7 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
               </div>
             ) : (
               <Details
+                locked={locked || state.loading}
                 g={g}
                 id={detail!}
                 only={line}
@@ -711,7 +719,7 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
             onNodesChange={(batch) => changes(batch.toArray())}
             minZoom={0.05}
             maxZoom={8}
-            nodesDraggable={!layout.saving}
+            nodesDraggable={host.writable && !!host.view?.layout && !layout.saving}
             nodesConnectable={!preview && !locked && !state.loading}
             deleteKeyCode={null}
             onNodeDragStart={stopMove}
@@ -835,9 +843,7 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
           )}
         </div>
       </div>
-      {(state.item || state.manual) && (
-        <Installer host={host} state={state} done={done} locate={locateOriginal} />
-      )}
+      {state.manual && <Manual host={host} state={state} />}
     </div>
   )
 }
