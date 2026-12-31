@@ -65,10 +65,12 @@ internal sealed partial class HostStore
                 // Dispatch resolves the current route and grants before it can access a receipt.
                 state.SaveOnce = (request, run) =>
                 {
-                    if (request.ChangeId == null && request.ExpectedSubjectId == null && request.ExpectedRevision == null)
+                    if (request.ChangeId == null && request.ExpectedSubjectId == null && request.ExpectedRevision == null &&
+                        request.ExpectedSettingsRevision == null)
                         return run();
                     if (request.ChangeId is not { } changeId || changeId == Guid.Empty ||
-                        request.ExpectedSubjectId == null || request.ExpectedRevision is null or < 0)
+                        request.ExpectedSubjectId == null || request.ExpectedRevision is null or < 0 ||
+                        request.ExpectedSettingsRevision is < 0)
                         throw new HostError(400, "invalid_request");
                     return Once(request.ExpectedSubjectId.Value, request.ExpectedRevision.Value, changeId, request, run);
                 };

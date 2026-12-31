@@ -12,6 +12,7 @@ internal sealed class Installation
     public string[] Grants { get; set; } = [];
     public bool Enabled { get; set; }
     public HashSet<string> Disabled { get; set; } = [];
+    public long DataRevision { get; set; }
     public Dictionary<string, JsonElement> Data { get; set; } = [];
 }
 internal sealed class AssemblyState

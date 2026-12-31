@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Aar.Contracts;
 
@@ -24,7 +25,9 @@ public interface IPluginCatalogProvider
 }
 
 public record PortRequest(string Target, string Operation, JsonElement? Payload = null,
-    Guid? ExpectedSubjectId = null, long? ExpectedRevision = null, Guid? ChangeId = null);
+    Guid? ExpectedSubjectId = null, long? ExpectedRevision = null, Guid? ChangeId = null,
+    // Preserve persisted request fingerprints for clients predating settings revisions.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? ExpectedSettingsRevision = null);
 public record PortResponse(int Status, object Body);
 
 public interface IHostPortDispatcher
