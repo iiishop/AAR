@@ -459,20 +459,133 @@ time {
   display: block;
   margin-top: 8px;
 }
-.form {
-  max-width: 828px;
+
+.settingsLink,
+.settingsMenu a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
-.form label {
-  display: block;
-  margin-top: 24px;
+.settingsLink {
+  flex-shrink: 0;
+}
+.settingsHome {
+  max-width: 1064px;
+}
+.settingsGrid {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+.settingsMenu {
+  padding: 14px;
+  display: grid;
+  gap: 6px;
+}
+.settingsMenu a {
+  color: #475569;
+  border-radius: 16px;
+  padding: 14px 16px;
+  gap: 12px;
   font-weight: 500;
 }
-.form input,
-.form select {
-  max-width: 460px;
+.settingsMenu span {
+  min-width: 0;
 }
-.form form {
-  margin: 24px 0;
+.settingsMenu small {
+  display: block;
+}
+.settingsMenu a:hover {
+  background: var(--mist);
+}
+.settingsMenu a[aria-current='page'] {
+  background: var(--tint);
+  color: var(--accent);
+  font-weight: 600;
+}
+.settingsMenu i {
+  margin-left: auto;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  background: var(--indigo);
+  border-radius: 50%;
+}
+.settingsEditor {
+  padding: 24px 32px 28px;
+}
+.settingsEditor h2 {
+  min-width: 0;
+}
+.settingsEditor .line > .actions {
+  flex: none;
+  gap: 0;
+}
+.settingField {
+  display: grid;
+  grid-template-columns: minmax(100px, 1fr) minmax(0, 3fr);
+  gap: 24px;
+  margin: 22px 0;
+}
+.settingField label {
+  padding-top: 12px;
+  font-weight: 500;
+}
+.settingField input,
+.settingField select {
+  margin: 0;
+  padding: 12px 16px;
+}
+.settingField input[aria-invalid='true'],
+.settingField select[aria-invalid='true'] {
+  box-shadow: 0 0 0 2px #f59e0b80;
+}
+.settingSave,
+.settingsEditor > .line {
+  border-color: #e8edf4;
+  border-style: solid;
+  border-width: 0;
+  padding-bottom: 16px;
+  border-bottom-width: 1px;
+}
+.settingSave {
+  border-width: 1px 0 0;
+  padding: 20px 0 0;
+  color: var(--muted);
+}
+.settingSave button {
+  flex: none;
+}
+.fieldChoice {
+  padding: 12px 16px;
+  margin-top: 10px;
+  border-radius: 16px;
+  background: #fffbeb;
+  color: #854d0e;
+  overflow-wrap: anywhere;
+}
+.fieldChoice b {
+  white-space: pre-wrap;
+}
+.fieldChoice .actions {
+  margin-top: 8px;
+}
+.fieldChoice button {
+  padding: 7px 14px;
+  background: white;
+  color: #854d0e;
+}
+.settingsEmpty {
+  display: grid;
+  justify-items: center;
+  gap: 18px;
+  padding: 64px;
+}
+.settingsEmpty svg {
+  width: 44px;
+  height: 44px;
+  color: var(--indigo);
 }
 #root:has(.canvas) {
   height: 100dvh;

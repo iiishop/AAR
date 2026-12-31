@@ -246,7 +246,13 @@ export function useHost({ session, onClear, onSession }: Access) {
       if (signal.aborted) throw signal.reason
       return response
     } catch (error) {
-      if (!signal.aborted) failed(error)
+      // Settings verifies the session and graph itself before a bounded rebase.
+      const rebase =
+        path === 'ports/command' &&
+        error instanceof Rejection &&
+        error.status === 409 &&
+        ['settings_conflict', 'revision_conflict'].includes(error.message)
+      if (!signal.aborted && !rebase) failed(error)
       throw error
     } finally {
       if (write) {

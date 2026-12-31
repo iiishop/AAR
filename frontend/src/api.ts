@@ -36,6 +36,7 @@ export type Ports = {
 
 export type SettingsValues = Record<string, string | number | boolean>
 export type SettingsResult = {
+  page?: Contribution['page']
   status: 'ok' | 'no_data'
   values: SettingsValues | null
   settingsRevision: number

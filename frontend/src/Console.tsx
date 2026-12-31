@@ -1,12 +1,12 @@
 import { Info } from './Info'
 import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
-import { LogOut, ShieldCheck } from 'lucide-react'
+import { LogOut, ShieldCheck, Settings2, SlidersHorizontal } from 'lucide-react'
 import { Brand } from './Brand'
 import { Recovery } from './Recovery'
 import { useHost, type Access, type Host } from './useHost'
-import { Settings, type Draft } from './Settings'
+import { Settings, connected, pagePackage, type Draft } from './Settings'
 import { useLayout } from './Layout'
-import { live, setting, type Contribution, type Graph } from './graph'
+import { setting, type Contribution, type Graph } from './graph'
 
 const Canvas = lazy(() => import('./Canvas').then((m) => ({ default: m.Canvas })))
 class Boundary extends Component<{ children: ReactNode }> {
@@ -28,19 +28,28 @@ const href = (id: string) => '#/' + encodeURIComponent(id)
 const rank = (c: Contribution) =>
   c.contract === setting ? 3 : c.renderer === 'plugin-canvas' ? 0 : c.renderer === 'host-status' ? 1 : 2
 function Navigation({
+  lastPage,
   items,
   route,
   impacted,
 }: {
+  lastPage?: string
   impacted: string[]
   items: Contribution[]
   route: string
 }) {
-  const visible = items.slice(0, 4)
-  const active = items.find((x) => href(x.id) === route)
+  const pages = items.filter((c) => c.contract === setting)
+  const affected = pages.filter((c) => impacted.includes(c.id))
+  const panels = items.filter((c) => c.contract !== setting)
+  const visible = panels.slice(0, 4)
+  const active = panels.find((x) => href(x.id) === route)
   if (active && !visible.includes(active)) visible[3] = active
   function link(c: Contribution) {
-    const label = c.label + (items.some((x) => x !== c && x.label === c.label) ? ' · ' + c.pluginId : '')
+    const label =
+      c.label +
+      (c.label === '设置' || panels.some((x) => x !== c && x.label === c.label)
+        ? ' · ' + c.pluginId
+        : '')
     return (
       <a
         key={c.id}
@@ -57,18 +66,30 @@ function Navigation({
   return (
     <nav>
       {visible.map(link)}
-      {items.length > 4 && (
+      {panels.length > 4 && (
         <Info
           key={route}
           title="更多页面"
           trigger="更多"
           className={
-            items.some((x) => !visible.includes(x) && impacted.includes(x.id)) ? 'atRisk' : undefined
+            panels.some((x) => !visible.includes(x) && impacted.includes(x.id)) ? 'atRisk' : undefined
           }
         >
-          <div className="morePages">{items.filter((x) => !visible.includes(x)).map(link)}</div>
+          <div className="morePages">{panels.filter((x) => !visible.includes(x)).map(link)}</div>
         </Info>
       )}
+      <a
+        aria-label="设置"
+        className={affected.length ? 'atRisk settingsLink' : 'settingsLink'}
+        href={pages.length ? href(pages.find((c) => c.id === lastPage)?.id ?? pages[0].id) : '#settings'}
+        aria-current={
+          route === '#settings' || pages.some((c) => href(c.id) === route) ? 'page' : undefined
+        }
+      >
+        <Settings2 />
+        设置
+        {affected.length > 0 && <small>将移除 {affected.map((c) => c.label).join('、')}</small>}
+      </a>
     </nav>
   )
 }
@@ -98,18 +119,9 @@ export function Console(access: Access) {
   const host = useHost(access)
   return <Shell key={host.view?.status.subjectId} host={host} />
 }
-function pagePackage(graph: Graph, id: string, pluginId: string) {
-  if (
-    !live(graph, id) ||
-    !graph.bindings.some(
-      (l) => l.from === id && l.to === graph.console.pluginId + '/management/settings',
-    )
-  )
-    return
-  return graph.packages.find((p) => !p.conflict && p.manifest.pluginId === pluginId)
-}
 function Shell({ host }: { host: Host }) {
   const [impacted, setImpacted] = useState<string[]>([])
+  const [lastPage, setLastPage] = useState<string>()
   const [hash, setHash] = useState(location.hash)
   const [checking, setChecking] = useState(false)
   const [focus, setFocus] = useState<string>()
@@ -123,7 +135,16 @@ function Shell({ host }: { host: Host }) {
     .sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id))
   const canvas = items.find((c) => rank(c) === 0)
   const route = hash || (canvas ? href(canvas.id) : '#recovery')
-  const current = items.find((c) => href(c.id) === route)
+  const current =
+    route === '#settings'
+      ? items.find((c) => c.contract === setting)
+      : items.find((c) => href(c.id) === route)
+  useEffect(() => {
+    if (current?.contract === setting) {
+      setLastPage(current.id)
+      if (route === '#settings') location.replace(href(current.id))
+    }
+  }, [current?.id, route])
   const showCanvas = !!(current && rank(current) === 0 && g)
   const showHost =
     route === '#recovery' || (current && rank(current) === 1) || !host.view?.ports || (!g && !current)
@@ -164,7 +185,7 @@ function Shell({ host }: { host: Host }) {
     <>
       <header className="line">
         <Brand />
-        <Navigation impacted={impacted} route={route} items={items} />
+        <Navigation lastPage={lastPage} impacted={impacted} route={route} items={items} />
         <a
           className="restore"
           href="#recovery"
@@ -198,6 +219,15 @@ function Shell({ host }: { host: Host }) {
       )}
       {showHost || (!!current && !g && rank(current) !== 2) ? (
         <Recovery title={current?.label ?? '宿主恢复'} host={host} open={open} />
+      ) : !current && route === '#settings' ? (
+        <main className="wrap settingsHome">
+          <h1 className="heading">设置</h1>
+          <section className="settingsEmpty">
+            <SlidersHorizontal />
+            <h2>暂无插件设置</h2>
+            {canvas && <a href={href(canvas.id)}>打开{canvas.label}</a>}
+          </section>
+        </main>
       ) : !current ? (
         <main className="wrap">
           <h1 className="heading">此设置页已不可用</h1>
@@ -245,6 +275,38 @@ function Workspace({
   inspect: (id: string) => void
 }) {
   const layout = useLayout(host)
+  function editor(item: Contribution, graph: Graph) {
+    const pkg = pagePackage(graph, item.id, item.pluginId)
+    if (!pkg) return null
+    const draft = drafts.get(item.id)
+    const schema = JSON.stringify(item.page)
+    return (
+      <Boundary key={JSON.stringify([item.id, pkg.digest, item.page])}>
+        <Settings
+          item={item}
+          host={host}
+          graph={graph}
+          draft={draft?.digest === pkg.digest && draft.schema === schema ? draft : undefined}
+          setDraft={(value) =>
+            setDrafts((previous) => {
+              const next = new Map(previous)
+              if (value)
+                next.set(item.id, {
+                  ...value,
+                  pluginId: item.pluginId,
+                  digest: pkg.digest,
+                  schema,
+                })
+              else next.delete(item.id)
+              return next
+            })
+          }
+          inspect={() => inspect(item.pluginId)}
+        />
+      </Boundary>
+    )
+  }
+
   // A missing catalog suspends editors. Only authoritative snapshots can revoke a draft.
   const { ports, status } = host.view!
   const [drafts, setDrafts] = useState<Map<string, Draft>>(new Map())
@@ -256,7 +318,9 @@ function Workspace({
         if (
           status.config?.safeMode ||
           (ports && JSON.stringify(page?.page) !== draft.schema) ||
-          (graph && pagePackage(graph, id, draft.pluginId)?.digest !== draft.digest)
+          (graph &&
+            (pagePackage(graph, id, draft.pluginId)?.digest !== draft.digest ||
+              !connected(graph, id, 'query')))
         )
           next.delete(id)
       }
@@ -284,41 +348,39 @@ function Workspace({
       {[...drafts.keys()].map((id) => (
         <span hidden data-dirty key={id} />
       ))}
-      {graph &&
-        items
-          .filter((x) => x.contract === setting)
-          .map((item) => {
-            const pkg = pagePackage(graph, item.id, item.pluginId)
-            if (!pkg) return null
-            const draft = drafts.get(item.id)
-            const schema = JSON.stringify(item.page)
-            return (
-              <Boundary key={JSON.stringify([item.id, pkg.digest, item.page])}>
-                <Settings
-                  item={item}
-                  host={host}
-                  graph={graph}
-                  active={current === item}
-                  draft={draft?.digest === pkg.digest && draft.schema === schema ? draft : undefined}
-                  setDraft={(value) =>
-                    setDrafts((previous) => {
-                      const next = new Map(previous)
-                      if (value)
-                        next.set(item.id, {
-                          ...value,
-                          pluginId: item.pluginId,
-                          digest: pkg.digest,
-                          schema,
-                        })
-                      else next.delete(item.id)
-                      return next
-                    })
-                  }
-                  inspect={() => inspect(item.pluginId)}
-                />
-              </Boundary>
-            )
-          })}
+      {graph && current?.contract === setting && (
+        <main className="wrap settingsHome">
+          <h1 className="heading">设置</h1>
+          <div className="settingsGrid">
+            <section className="settingsMenu" aria-label="插件设置">
+              {items
+                .filter((c) => c.contract === setting)
+                .map((c) => (
+                  <a
+                    key={c.id}
+                    aria-description={drafts.has(c.id) ? '未保存' : undefined}
+                    href={href(c.id)}
+                    aria-current={c === current ? 'page' : undefined}
+                  >
+                    <SlidersHorizontal />
+                    <span>
+                      {c.label}
+                      {items.some(
+                        (other) => other !== c && other.contract === setting && other.label === c.label,
+                      ) && (
+                        <small>
+                          {c.pluginId} · {c.id.split('/').slice(1).join('/')}
+                        </small>
+                      )}
+                    </span>
+                    {drafts.has(c.id) && <i aria-hidden="true" title="未保存" />}
+                  </a>
+                ))}
+            </section>
+            {editor(current, graph)}
+          </div>
+        </main>
+      )}
     </>
   )
 }

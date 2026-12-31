@@ -1,30 +1,47 @@
-import { Info } from './Info'
 import { useEffect, useRef, useState } from 'react'
+import { Network, RefreshCw } from 'lucide-react'
 import { Rejection, type SettingsResult, type SettingsValues as Values } from './api'
-import { edit, reason, type Graph, type Contribution } from './graph'
+import { edit, reason, live, type Graph, type Contribution } from './graph'
+import { reconcile, type Snapshot, type Edit } from './settingsMerge'
 import type { Host } from './useHost'
 
-type Snapshot = { values: Values; settingsRevision: number }
-type Edit = Snapshot & { base: Values; revision: number }
-function snapshot(result: SettingsResult) {
+function snapshot(result: SettingsResult, item: Contribution) {
   const { settingsRevision, status, values } = result
   if (
+    (result.page && JSON.stringify(result.page) !== JSON.stringify(item.page)) ||
     !Number.isSafeInteger(settingsRevision) ||
     settingsRevision < 0 ||
     !((status === 'ok' && values) || (status === 'no_data' && values === null))
   )
-    return undefined
+    throw new Rejection(503, 'invalid_result')
   return { values: values ?? {}, settingsRevision, status }
 }
 export type Draft = Edit & { pluginId: string; digest: string; schema: string }
 const display = (value: Values[string]) =>
-  typeof value === 'boolean' ? (value ? '是' : '否') : String(value ?? '—')
-const equal = (a: Values, b: Values) => Object.keys({ ...a, ...b }).every((k) => a[k] === b[k])
+  typeof value === 'boolean' ? (value ? '是' : '否') : String(value ?? '未填写')
+
+export function pagePackage(graph: Graph, id: string, pluginId: string) {
+  if (
+    !live(graph, id) ||
+    !graph.bindings.some(
+      (l) => l.from === id && l.to === graph.console.pluginId + '/management/settings',
+    )
+  )
+    return
+  return graph.packages.find((p) => !p.conflict && p.manifest.pluginId === pluginId)
+}
+
+export function connected(graph: Graph, target: string, port: 'query' | 'command') {
+  const owner = target.slice(0, target.lastIndexOf('/') + 1)
+  return graph.bindings.some(
+    (l) => l.from === graph.console.pluginId + '/management/' + port && l.to.startsWith(owner),
+  )
+}
+
 export function Settings({
   item,
   host,
   graph,
-  active,
   inspect,
   draft,
   setDraft,
@@ -32,60 +49,65 @@ export function Settings({
   item: Contribution
   host: Host
   graph: Graph
-  active: boolean
   inspect: () => void
   draft?: Edit
   setDraft: (value?: Edit) => void
 }) {
-  const target = item.id
-  const fields = item.page!.fields
-  const owner = target.slice(0, target.lastIndexOf('/') + 1)
-  const connected = (port: string) =>
-    graph.bindings.some(
-      (l) => l.from === graph.console.pluginId + '/management/' + port && l.to.startsWith(owner),
-    )
-  const read = connected('query'),
-    write = connected('command')
+  const target = item.id,
+    fields = item.page!.fields
+  const read = connected(graph, target, 'query'),
+    write = connected(graph, target, 'command')
   const [remote, setRemote] = useState<Snapshot>()
   const [message, setMessage] = useState('')
   const [saving, setSaving] = useState(false)
   const [retry, setRetry] = useState(0)
   const controller = useRef<AbortController | null>(null)
   const pending = useRef(false)
-  const conflict =
-    draft &&
-    remote &&
-    (draft.revision !== graph.revision ||
-      draft.settingsRevision !== remote.settingsRevision ||
-      !equal(draft.base, remote.values))
+  const latest = useRef(draft)
   const values = draft?.values ?? remote?.values ?? {}
+  const conflicts = draft && remote ? reconcile(fields, draft, remote).conflicts : new Set<string>()
+
+  function update(next?: Edit) {
+    latest.current = next
+    setDraft(next)
+  }
+  function apply(current: Snapshot, local = latest.current) {
+    const next = local && reconcile(fields, local, current).edit
+    setRemote(current)
+    update(next)
+    return next
+  }
   async function query(signal: AbortSignal) {
-    const result = await host.call<SettingsResult>('ports/query', signal, { target, operation: 'get' })
-    const current = snapshot(result)
-    if (!current) throw new Rejection(503, 'invalid_result')
-    return current
+    return snapshot(
+      await host.call<SettingsResult>('ports/query', signal, { target, operation: 'get' }),
+      item,
+    )
+  }
+  function fail(error: unknown) {
+    if (error instanceof Rejection && [403, 404].includes(error.status)) {
+      update()
+      setRemote(undefined)
+    }
+    setMessage(error instanceof Rejection ? reason(error.message) : '结果待核对，请重新读取')
   }
   useEffect(() => {
-    setRemote(undefined)
     if (!read) {
-      setDraft(undefined)
-      setMessage('')
+      update()
+      setRemote(undefined)
       return
     }
-    if (!active || host.stale) return
+    if (host.stale) return
     const c = (controller.current = new AbortController())
+    setRemote(undefined)
     setMessage('正在读取…')
     query(c.signal).then(
-      (value) => {
+      (current) => {
         if (c.signal.aborted) return
-        setRemote(value)
-        setMessage(value.status === 'no_data' ? '还没有保存过设置' : '')
+        const next = apply(current)
+        setMessage(!next && current.status === 'no_data' ? '还没有保存过设置' : '')
       },
       (err) => {
-        if (!c.signal.aborted) {
-          if (err instanceof Rejection && [403, 404].includes(err.status)) setDraft(undefined)
-          setMessage('读取失败，' + reason(err.message))
-        }
+        if (!c.signal.aborted) fail(err)
       },
     )
     return () => {
@@ -93,12 +115,12 @@ export function Settings({
       pending.current = false
       setSaving(false)
     }
-  }, [active, read, graph.revision, retry, host.stale])
-  async function save() {
-    if (!draft || !remote || pending.current || conflict || host.stale || host.busy || !write) return
+  }, [read, retry, host.stale])
+
+  function validate(input: Values) {
     const payload: Values = Object.create(null)
     for (const f of fields) {
-      const value = Object.hasOwn(values, f.key) ? values[f.key] : ''
+      const value = Object.hasOwn(input, f.key) ? input[f.key] : ''
       if (value === '' && f.required === false) continue
       if (
         value === '' ||
@@ -111,62 +133,136 @@ export function Settings({
       }
       payload[f.key] = f.type === 'integer' ? Number(value) : value
     }
+    return payload
+  }
+  async function revalidate(signal: AbortSignal) {
+    const verified = await host.refresh(true)
+    const g = verified?.graph
+    const contribution = verified?.ports?.contributions.find((c) => c.id === target)
+    if (
+      signal.aborted ||
+      !g ||
+      g.subjectId !== graph.subjectId ||
+      verified.status.config?.safeMode ||
+      !contribution ||
+      contribution.pluginId !== item.pluginId ||
+      contribution.contract !== item.contract ||
+      JSON.stringify(contribution.page) !== JSON.stringify(item.page) ||
+      !connected(g, target, 'query') ||
+      !connected(g, target, 'command')
+    )
+      return
+    const pkg = pagePackage(g, target, item.pluginId)
+    if (pkg && pkg.digest === pagePackage(graph, target, item.pluginId)?.digest) return g
+  }
+
+  async function save() {
+    if (!draft || !remote || pending.current || conflicts.size || host.stale || host.busy || !write)
+      return
+    const signal = controller.current!.signal
+    const initial = draft
+    const normalized = reconcile(fields, draft, remote).edit
+    if (!normalized) {
+      update()
+      setMessage('已与宿主同步')
+      return
+    }
+    let proposal = normalized,
+      assembly = graph
     pending.current = true
     setSaving(true)
     setMessage('正在保存…')
-    const signal = controller.current!.signal
-    let committed = false
     try {
-      const result = await host.call<{ status: string; settingsRevision: number }>(
-        'ports/command',
-        signal,
-        {
-          ...edit(graph),
-          target,
-          operation: 'save',
-          payload,
-          expectedSettingsRevision: draft.settingsRevision,
-        },
-        true,
-      )
-      if (result.status !== 'saved') throw Error()
-      committed = true
-      const current = await query(signal)
-      setRemote(current)
-      if (current.settingsRevision === result.settingsRevision && equal(payload, current.values)) {
-        setDraft(undefined)
-        setMessage('已保存 · 已回读')
-      } else setMessage('已提交，回读时设置已变化')
-    } catch (error) {
-      if (signal.aborted) return
-      if (error instanceof Rejection && [403, 404].includes(error.status)) {
-        setDraft(undefined)
-        setRemote(undefined)
-      }
-      if (error instanceof Rejection && error.status === 409) {
-        const latest = error.current
-        if (
-          error.message === 'settings_conflict' &&
-          latest &&
-          'settingsRevision' in latest &&
-          latest.revision === graph.revision
-        ) {
-          const current = snapshot(latest)
-          if (current) {
-            setRemote(current)
-            setMessage('')
+      const maxRetries = 2
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        const payload = validate(proposal.values)
+        if (!payload) return
+        let receipt: { status: string; settingsRevision: number }
+        try {
+          receipt = await host.call(
+            'ports/command',
+            signal,
+            {
+              ...edit(assembly),
+              target,
+              operation: 'save',
+              payload,
+              expectedSettingsRevision: proposal.settingsRevision,
+            },
+            true,
+          )
+        } catch (error) {
+          if (signal.aborted) return
+          // Only these explicit rejections prove the previous command did not run.
+          if (
+            !(error instanceof Rejection) ||
+            error.status !== 409 ||
+            !['revision_conflict', 'settings_conflict'].includes(error.message)
+          )
+            throw error
+          const g = await revalidate(signal)
+          if (signal.aborted) return
+          if (!g) {
+            setMessage('连接已变化，请重新读取')
             return
           }
+          const data = error.current
+          const current =
+            error.message === 'settings_conflict' &&
+            data &&
+            'settingsRevision' in data &&
+            data.revision === g.revision &&
+            data.settingsRevision > proposal.settingsRevision
+              ? snapshot(data, item)
+              : await query(signal)
+          if (signal.aborted) return
+          const merged = reconcile(fields, proposal, current)
+          if (
+            !merged.edit ||
+            merged.conflicts.size ||
+            attempt === maxRetries ||
+            latest.current?.values !== initial.values
+          ) {
+            const next = apply(current)
+            setMessage(!next ? '已与宿主同步' : merged.conflicts.size ? '' : '设置已更新，请再保存')
+            return
+          }
+          proposal = merged.edit
+          assembly = g
+          continue
         }
-        setRetry((x) => x + 1)
+        if (receipt.status !== 'saved') throw new Error()
+        const current = await query(signal)
+        if (signal.aborted) return
+        if (
+          current.settingsRevision === receipt.settingsRevision &&
+          !fields.every((f) => payload[f.key] === current.values[f.key])
+        ) {
+          apply(current)
+          setMessage('回读值与提交不同，请检查')
+          return
+        }
+        // Rebase only keystrokes made after this save started, never resend them.
+        const local = latest.current
+        const next = apply(current, local && { ...local, base: initial.values })
+        setMessage(
+          next
+            ? ''
+            : current.settingsRevision === receipt.settingsRevision
+              ? '已保存 · 已回读'
+              : '已读取更新的设置',
+        )
+        return
       }
-      setMessage(
-        committed
-          ? '已提交，暂时无法核对'
-          : error instanceof Rejection
-            ? reason(error.message)
-            : '结果待核对',
-      )
+    } catch (error) {
+      if (!signal.aborted) {
+        if (!(error instanceof Rejection) || error.status >= 500) {
+          // A missing acknowledgement never authorizes another command.
+          setRemote(undefined)
+          setRetry((x) => x + 1)
+        }
+        fail(error)
+      }
     } finally {
       if (!signal.aborted) {
         pending.current = false
@@ -174,149 +270,131 @@ export function Settings({
       }
     }
   }
-  if (!active) return null
   return (
-    <main className="wrap form">
-      <div className="heading line">
-        <h1>{item.label}</h1>
-        <button onClick={inspect}>查看连接</button>
-      </div>
-      <section>
-        <Info title="页面端口">
-          <code>{target}</code>
-        </Info>
-        {(!read || !write) && (
-          <aside>
-            同一部件缺少 {!read && 'Query '} {!write && 'Command '}连接，请检查端口。
-          </aside>
-        )}
-        <p className={message.includes('已回读') ? 'ok' : ''} role="status">
-          {[message, draft && '有未保存的草稿'].filter(Boolean).join(' · ')}
-        </p>
-        {!host.stale && conflict && (
-          <aside role="alert">
-            装配或设置已变化，请逐项核对
-            <table>
-              <thead>
-                <tr>
-                  <th>字段</th>
-                  <th>我的草稿</th>
-                  <th>宿主当前</th>
-                </tr>
-              </thead>
-              <tbody>
-                {fields.map((f) => (
-                  <tr key={f.key}>
-                    <td>{f.label}</td>
-                    <td>{display(values[f.key])}</td>
-                    <td>{display(remote.values[f.key])}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <div className="actions">
-              <button onClick={() => setDraft(undefined)}>使用宿主值</button>
-              <button
-                onClick={() => {
-                  // Only carry local edits forward. Untouched fields belong to the newer snapshot.
-                  const changes = Object.entries(draft.values).filter(
-                    ([key, value]) => String(value) !== String(draft.base[key] ?? ''),
-                  )
-                  setDraft({
-                    settingsRevision: remote.settingsRevision,
-                    values: { ...remote.values, ...Object.fromEntries(changes) },
-                    base: remote.values,
-                    revision: graph.revision,
-                  })
-                  setMessage('')
-                }}
-              >
-                保留我的草稿
-              </button>
-            </div>
-          </aside>
-        )}
-        {read && (remote || draft) && (
-          <form
-            onKeyDown={(e) => {
-              if (
-                (e.ctrlKey || e.metaKey) &&
-                e.key.toLowerCase() === 's' &&
-                !e.nativeEvent.isComposing
-              ) {
-                e.preventDefault()
-                if (!e.repeat) void save()
-              }
-            }}
-            onSubmit={(e) => {
-              e.preventDefault()
-              void save()
-            }}
+    <section className="settingsEditor">
+      <div className="line">
+        <h2>{item.label}</h2>
+        <div className="actions">
+          <button className="plain" onClick={inspect}>
+            <Network />
+            查看连接
+          </button>
+          <button
+            className="plain"
+            aria-label="重新读取"
+            title="重新读取"
+            disabled={!read || saving || host.stale}
+            onClick={() => setRetry((x) => x + 1)}
           >
-            {remote &&
-              !host.stale &&
-              fields.map((f) => {
-                const value = Object.hasOwn(values, f.key) ? values[f.key] : ''
-                const id = target + '/' + f.key
-                const change = (v: string | boolean) => {
-                  if (pending.current) return
-                  setDraft({
-                    base: draft?.base ?? remote.values,
-                    settingsRevision: draft?.settingsRevision ?? remote.settingsRevision,
-                    revision: draft?.revision ?? graph.revision,
-                    values: { ...values, [f.key]: v },
-                  })
-                }
-                return (
-                  <label key={f.key}>
-                    {f.label}
-                    {f.required === false ? '（选填）' : ''}
-                    {f.type === 'boolean' ? (
-                      <select
-                        id={id}
-                        disabled={!write}
-                        aria-disabled={saving}
-                        value={String(value)}
-                        onChange={(e) => change(e.target.value === '' ? '' : e.target.value === 'true')}
-                      >
-                        <option disabled={saving} value="">
-                          请选择
-                        </option>
-                        <option disabled={saving} value="true">
-                          是
-                        </option>
-                        <option disabled={saving} value="false">
-                          否
-                        </option>
-                      </select>
-                    ) : (
-                      <input
-                        id={id}
-                        disabled={!write}
-                        readOnly={saving}
-                        maxLength={f.type === 'text' ? (f.maxLength ?? 256) : undefined}
-                        value={String(value)}
-                        onChange={(e) => change(e.target.value)}
-                      />
-                    )}
-                  </label>
-                )
-              })}
-            <div className="actions">
-              <button
-                className="primary"
-                aria-keyshortcuts="Control+s Meta+s"
-                disabled={!write || !draft || !remote || saving || host.busy || host.stale || !!conflict}
-              >
-                {saving ? '正在保存' : '保存设置'}
-              </button>
-            </div>
-          </form>
-        )}
-        <button disabled={!read || saving || host.stale} onClick={() => setRetry((x) => x + 1)}>
-          重新读取
-        </button>
-      </section>
-    </main>
+            <RefreshCw />
+          </button>
+        </div>
+      </div>
+      {(!read || !write) && <aside>缺少{!read ? '读取' : '保存'}连接，请检查端口。</aside>}
+      <form
+        onKeyDown={(e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && !e.nativeEvent.isComposing) {
+            e.preventDefault()
+            if (!e.repeat) void save()
+          }
+        }}
+        onSubmit={(e) => {
+          e.preventDefault()
+          void save()
+        }}
+      >
+        {read &&
+          remote &&
+          !host.stale &&
+          fields.map((f) => {
+            const key = f.key,
+              id = target + '/' + key
+            const value = Object.hasOwn(values, key) ? values[key] : ''
+            const disputed = conflicts.has(key)
+            const change = (v: string | boolean) => {
+              setMessage('')
+              update({
+                base: draft?.base ?? remote.values,
+                settingsRevision: remote.settingsRevision,
+                values: { ...values, [key]: v },
+              })
+            }
+            const choose = (mine: boolean) => {
+              if (!draft) return
+              const base = { ...draft.base, [key]: remote.values[key] }
+              apply(remote, {
+                ...draft,
+                base,
+                values: mine ? values : { ...values, [key]: remote.values[key] ?? '' },
+              })
+              setMessage('')
+              document.getElementById(id)?.focus()
+            }
+            return (
+              <div className="settingField" key={key}>
+                <label htmlFor={id}>
+                  {f.label}
+                  {f.required === false ? '（选填）' : ''}
+                </label>
+                <div>
+                  {f.type === 'boolean' ? (
+                    <select
+                      id={id}
+                      aria-invalid={disputed}
+                      aria-describedby={disputed ? id + '-conflict' : undefined}
+                      disabled={!write}
+                      value={String(value)}
+                      onChange={(e) => change(e.target.value === '' ? '' : e.target.value === 'true')}
+                    >
+                      <option value="">请选择</option>
+                      <option value="true">是</option>
+                      <option value="false">否</option>
+                    </select>
+                  ) : (
+                    <input
+                      id={id}
+                      aria-invalid={disputed}
+                      aria-describedby={disputed ? id + '-conflict' : undefined}
+                      disabled={!write}
+                      maxLength={f.type === 'text' ? (f.maxLength ?? 256) : undefined}
+                      value={String(value)}
+                      onChange={(e) => change(e.target.value)}
+                    />
+                  )}
+                  {disputed && (
+                    <div className="fieldChoice" id={id + '-conflict'} role="alert">
+                      <span>
+                        另一窗口 <b>{display(remote.values[key])}</b>
+                      </span>
+                      <div className="actions">
+                        <button type="button" onClick={() => choose(false)}>
+                          采用另一值
+                        </button>
+                        <button type="button" onClick={() => choose(true)}>
+                          保留我的值
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )
+          })}
+        <div className="line settingSave">
+          <span role="status" className={!draft ? 'idle' : ''}>
+            {message || (draft ? '未保存' : '')}
+          </span>
+          <button
+            className="primary"
+            aria-keyshortcuts="Control+s Meta+s"
+            disabled={
+              !write || !draft || !remote || saving || host.busy || host.stale || !!conflicts.size
+            }
+          >
+            {saving ? '正在保存' : '保存设置'}
+          </button>
+        </div>
+      </form>
+    </section>
   )
 }

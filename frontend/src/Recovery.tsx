@@ -19,7 +19,7 @@ import { Credentials } from './Credentials'
 import type { Ports } from './api'
 
 import { type Host } from './useHost'
-import { reason } from './graph'
+import { reason, setting } from './graph'
 import { Installer, ImportButtons, useImport } from './Install'
 
 const help: Record<string, string> = {
@@ -347,7 +347,17 @@ function PortList({ data }: { data: Ports | null }) {
                     {bound.length
                       ? bound.map((item) => (
                           <div key={item.id}>
-                            {item.label} · {item.id} {item.fault}
+                            {item.contract === setting ? (
+                              <a
+                                aria-label={'打开设置：' + item.label}
+                                href={'#/' + encodeURIComponent(item.id)}
+                              >
+                                {item.label}
+                              </a>
+                            ) : (
+                              item.label
+                            )}{' '}
+                            · {item.id} {item.fault}
                           </div>
                         ))
                       : '未绑定'}
