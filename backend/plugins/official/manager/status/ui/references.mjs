@@ -13,7 +13,6 @@ export function references({ el, line, action, panel, run, writable, onDirtyChan
   const comparison = el('div')
   comparison.className = 'comparison'
   comparison.setAttribute('role', 'group')
-  comparison.setAttribute('aria-label', '凭据差异')
   const hint = el('span', '请填写全部字段，唯一键不能重复。')
   const empty = el('p')
   const add = action('添加引用', () => {
@@ -65,9 +64,11 @@ export function references({ el, line, action, panel, run, writable, onDirtyChan
       }
       title.focus()
     }
+    comparison.setAttribute('aria-label', key ? fields[key] + '差异' : '凭据差异')
     let diff
     if (key)
       diff = line(
+        el('b', fields[key]),
         '本地',
         el('b', rows[index][key] || '（空）'),
         '服务端',

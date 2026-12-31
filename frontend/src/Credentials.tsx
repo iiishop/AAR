@@ -86,9 +86,14 @@ export function Credentials({
       heading.current?.focus()
     }
     return (
-      <div className="comparison" role="group" aria-label="凭据差异">
+      <div
+        className="comparison"
+        role="group"
+        aria-label={change.key ? fields[change.key] + '差异' : '凭据差异'}
+      >
         {change.key ? (
           <div className="line">
+            <b>{fields[change.key]}</b>
             本地 <b>{rows[index!][change.key] || '（空）'}</b> 服务端{' '}
             <b>{config.credentials[index!][change.key]}</b>
           </div>
