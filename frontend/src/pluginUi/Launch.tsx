@@ -2,7 +2,7 @@ import { flushSync } from 'react-dom'
 import { useEffect, useState, type ReactNode } from 'react'
 import { Installer, useImport } from '../Install'
 import { Rejection } from '../api'
-import type { Contribution } from '../graph'
+import type { Contribution, Graph } from '../graph'
 import type { Host } from '../useHost'
 import type {
   AarPluginUiContext,
@@ -41,6 +41,25 @@ export type Launch = {
   navigate: (method: string, id?: string) => void
 }
 
+// Both ticket lifetime and any in-memory panel draft follow the same authority.
+export function launchScope(graph: Graph | null | undefined, pluginId: string, target: string) {
+  const pkg = graph?.packages.find((p) => p.manifest.pluginId === pluginId && !p.conflict)
+  if (!graph || !pkg?.trusted || !pkg.effective || !pkg.grants.includes('ui.execute')) return
+  const prefix = pluginId + '/'
+  const bindings = graph.bindings.filter(
+    (link) => link.from.startsWith(prefix) || link.to.startsWith(prefix),
+  )
+  const key = JSON.stringify([
+    graph.subjectId,
+    pluginId,
+    target,
+    pkg.digest,
+    [...pkg.grants].sort(),
+    bindings.map(({ from, to }) => JSON.stringify([from, to])).sort(),
+  ])
+  return { key, digest: pkg.digest }
+}
+
 export function PluginLaunch({
   host,
   item,
@@ -50,28 +69,16 @@ export function PluginLaunch({
   item: Contribution
   children: (launch: Launch) => ReactNode
 }) {
-  const pkg = host.view?.graph?.packages.find(
-    (p) => p.manifest.pluginId === item.pluginId && !p.conflict,
-  )
+  const scope = launchScope(host.view?.graph, item.pluginId, item.id)
   if (host.stale) return null
-  if (
-    !pkg?.trusted ||
-    !pkg.effective ||
-    !pkg.grants.includes('ui.execute') ||
-    host.view?.status.config?.safeMode
-  )
+  if (!scope || host.view?.status.config?.safeMode)
     return <aside role="alert">插件界面未获授权，请核对连接与权限。</aside>
-  // Drop plugin-local data when a previously readable port goes away.
-  const prefix = item.pluginId + '/'
-  const bindings = host.view?.graph?.bindings.filter(
-    (link) => link.from.startsWith(prefix) || link.to.startsWith(prefix),
-  )
   return (
     <Session
-      key={JSON.stringify([item.id, pkg.digest, pkg.grants, bindings])}
+      key={scope.key}
       host={host}
       target={item.id}
-      digest={pkg.digest}
+      digest={scope.digest}
       kind={item.page ? 'settings' : 'panel'}
     >
       {children}

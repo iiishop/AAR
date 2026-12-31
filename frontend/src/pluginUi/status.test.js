@@ -58,7 +58,57 @@ it('keeps a confirmed receipt across host synchronization and compares conflicti
   ui.getByText('B')
   fireEvent.click(ui.getByText('保留草稿并更新基准'))
   expect(save.disabled).toBe(false)
-  expect(panel.setDirty).toHaveBeenLastCalledWith(true)
+  expect(panel.setDirty).toHaveBeenLastCalledWith(
+    true,
+    JSON.stringify({ base: 3, rows: [{ ...config.credentials[0], label: 'C' }] }),
+  )
   dispose()
   root.remove()
 })
+
+it.each([1, 2])(
+  'restores the draft only after reading revision %i and never replays it',
+  async (revision) => {
+    const root = document.createElement('div')
+    const ui = within(root)
+    const context = { pluginId: 'demo', subjectId: 's', hostInputs: ['demo/main/statusCommand'] }
+    const row = { key: 'k', provider: 'provider', referenceId: 'demo', label: 'local' }
+    const panel = { draft: JSON.stringify({ base: 1, rows: [row] }), setDirty: vi.fn() }
+    const command = vi.fn()
+    let resolve
+    const query = () =>
+      new Promise((done) => {
+        resolve = done
+      })
+    const dispose = mount(root, {
+      context,
+      panel,
+      navigation: {},
+      ports: { query, command },
+      subscribe: () => () => {},
+    })
+    expect(ui.queryByDisplayValue('local')).toBeNull()
+    resolve({
+      status: {
+        ready: true,
+        subjectId: 's',
+        config: { revision, credentials: [{ ...row, label: 'remote' }] },
+        diagnostics: [],
+        recoveryActions: [],
+      },
+      ports: { ports: [], contributions: [] },
+      panels: { panels: [] },
+      gaps: [],
+      conflicts: [],
+    })
+    await ui.findByDisplayValue('local')
+    expect(ui.getByText('保存配置').disabled).toBe(revision !== 1)
+    if (revision === 2) ui.getByText('remote')
+    expect(panel.setDirty).toHaveBeenLastCalledWith(true, panel.draft)
+    fireEvent.click(ui.getByText(revision === 1 ? '放弃草稿' : '使用服务端版本'))
+    ui.getByDisplayValue('remote')
+    expect(panel.setDirty).toHaveBeenLastCalledWith(false)
+    expect(command).not.toHaveBeenCalled()
+    dispose()
+  },
+)

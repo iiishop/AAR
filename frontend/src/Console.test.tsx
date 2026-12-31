@@ -1064,3 +1064,125 @@ it('keeps disabled panel links distinct from recovery', async () => {
   expect(screen.queryByText('配置恢复')).toBeNull()
   history.replaceState(null, '', '/')
 })
+
+it.each(['mixed', 'offline', 'subject', 'digest', 'grants', 'binding', 'logout'])(
+  'restores a suspended panel draft only under the same authority (%s)',
+  async (mode) => {
+    history.replaceState(null, '', '#/demo%2Fp%2Fui')
+    const target = 'demo/p/ui'
+    const launchToken = 'A'.repeat(64)
+    const post = vi.fn(async (path: string) => {
+      if (path === '/api/auth/logout') return Response.json({ authenticated: false })
+      return Response.json({
+        target,
+        launchToken,
+        launchId: 'demo',
+        kind: 'panel',
+        digest: 'abc',
+        entryUrl: '/api/plugin-ui/' + launchToken + '/__aar_host__.html',
+      })
+    })
+    const data = mount(post)
+    const pkg = {
+      manifest: { pluginId: 'demo', parts: [] },
+      trusted: true,
+      effective: true,
+      grants: ['ui.execute', 'read', 'manage'],
+      digest: 'abc',
+    }
+    const graph = {
+      subjectId: 'subject',
+      revision: 1,
+      packages: [pkg],
+      bindings: [{ from: 'host.console/m/read', to: 'demo/p/read' }],
+      console: { pluginId: 'host.console', parts: [] },
+    }
+    data['plugins/graph'] = graph
+    data['ports/console'] = {
+      ports: [],
+      contributions: [
+        {
+          id: target,
+          pluginId: 'demo',
+          contract: 'Manager.UI.Panel',
+          renderer: 'plugin-ui',
+          label: '独立面板',
+        },
+      ],
+    }
+    async function handshake() {
+      const frame = await waitFor(() => {
+        const el = document.querySelector('iframe')!
+        expect(el?.contentWindow).toBeTruthy()
+        return el
+      })
+      const send = vi.spyOn(frame.contentWindow!, 'postMessage')
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: frame.contentWindow,
+          origin: 'null',
+          data: { type: 'aar:ready', launchId: 'demo' },
+        }),
+      )
+      const [init, , ports] = send.mock.calls[0] as unknown as [
+        { draft?: string },
+        string,
+        MessagePort[],
+      ]
+      const port = ports![0] as MessagePort
+      port.postMessage({ type: 'aar:mounted' })
+      return { frame, init, port }
+    }
+    const first = await handshake()
+    first.port.postMessage({ type: 'aar:dirty', dirty: true, draft: 'local' })
+    await waitFor(() => expect(first.frame.dataset.dirty).toBe('true'))
+    if (mode === 'offline') fireEvent(window, new Event('offline'))
+    else {
+      data['host/panels'] = { revision: 2, panels: [] }
+      fireEvent.focus(window)
+    }
+    await waitFor(() => expect(document.querySelector('iframe')).toBeNull())
+    expect(document.querySelector('[data-dirty=true]')).toBeTruthy()
+    if (mode === 'logout') {
+      vi.stubGlobal('confirm', () => true)
+      fireEvent.click(screen.getByText('退出登录'))
+      await screen.findByLabelText('管理令牌')
+      expect(document.querySelector('[data-dirty=true]')).toBeNull()
+    } else {
+      const status = data['host/status'] as { config: typeof config; subjectId: string }
+      status.config = { ...config, revision: 2 }
+      data['host/panels'] = { revision: 2, panels: [] }
+      if (mode === 'subject') status.subjectId = graph.subjectId = 'other'
+      if (mode === 'digest') pkg.digest = 'changed'
+      if (mode === 'grants') pkg.grants.pop()
+      if (mode === 'binding') graph.bindings = []
+      if (mode === 'offline') fireEvent.click(screen.getByText('重新连接'))
+      else fireEvent.focus(window)
+      if (mode === 'digest') {
+        await screen.findByText('重新加载')
+        pkg.digest = 'abc'
+        fireEvent.focus(window)
+      }
+      const next = await handshake()
+      expect(next.init.draft).toBe(['offline', 'mixed'].includes(mode) ? 'local' : undefined)
+      expect(post.mock.calls.every(([url]) => url === '/api/ports/ui-launch')).toBe(true)
+    }
+    history.replaceState(null, '', '/')
+  },
+)
+
+it('only folds the safe-mode catalog diagnostic into the existing recovery guidance', async () => {
+  history.replaceState(null, '', '/#recovery')
+  const data = mount(vi.fn())
+  Object.assign(data['host/status'] as object, {
+    config: { ...config, safeMode: true },
+    diagnostics: [
+      { code: 'safe_mode', message: 'Plugin catalog unavailable.' },
+      { code: 'other', message: '独立故障' },
+    ],
+  })
+  await screen.findByText(/安全模式已开启/)
+  screen.getByText('独立故障')
+  expect(screen.queryByText('Plugin catalog unavailable.')).toBeNull()
+  history.replaceState(null, '', '/')
+})

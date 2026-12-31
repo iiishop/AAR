@@ -8,6 +8,8 @@ import { dispatch, type Controls } from './rpc'
 type Props = {
   launch: Launch
   context: AarPluginUiContext
+  draft?: string
+  onDraft?: (value?: string) => void
   controls?: Controls
   inspect: () => void
 }
@@ -41,8 +43,12 @@ export function Frame(props: Props) {
       const { launch, context, controls, inspect } = current.current
       switch (data?.type) {
         case 'aar:dirty':
-          if (frame.current && context.kind === 'panel' && typeof data.dirty === 'boolean')
+          if (frame.current && context.kind === 'panel' && typeof data.dirty === 'boolean') {
             frame.current.dataset.dirty = String(data.dirty)
+            const valid =
+              data.dirty && typeof data.draft === 'string' && data.draft.length <= 2 * 1024 * 1024
+            current.current.onDraft?.(valid ? data.draft : undefined)
+          }
           break
         case 'aar:mounted':
           clearTimeout(timer)
@@ -100,6 +106,7 @@ export function Frame(props: Props) {
           type: 'aar:init',
           launchId: ticket.launchId,
           context: current.current.context,
+          draft: current.current.draft,
         } satisfies HostMessage,
         '*',
         [port2],
@@ -118,6 +125,7 @@ export function Frame(props: Props) {
   return (
     <iframe
       ref={frame}
+      data-dirty={props.draft !== undefined || undefined}
       sandbox="allow-scripts allow-forms"
       referrerPolicy="no-referrer"
       title={context.label}

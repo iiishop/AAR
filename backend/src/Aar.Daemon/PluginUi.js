@@ -50,7 +50,10 @@ function initialize(message) {
       reload: () => rpc('settings.reload'),
       save: () => rpc('settings.save'),
     },
-    panel: { setDirty: dirty => send({ type: 'aar:dirty', dirty: dirty === true }) },
+    panel: {
+      draft: data.draft,
+      setDirty: (dirty, draft) => send({ type: 'aar:dirty', dirty: dirty === true, draft }),
+    },
     navigation: {
       openContribution: id => rpc('navigation.openContribution', { id }),
       openRecovery: () => rpc('navigation.openRecovery'),

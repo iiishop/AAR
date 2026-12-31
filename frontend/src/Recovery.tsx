@@ -248,12 +248,17 @@ export function Recovery({
                   <code>{status.subjectId ?? '不可用'}</code>
                 </dd>
               </dl>
-              {status.diagnostics.map(({ code, message }, index) => (
-                <div className={'diagnostic ' + (code.startsWith('plugins_') ? '' : 'warn')} key={index}>
-                  {code.startsWith('plugins_') ? <InfoIcon /> : <TriangleAlert />}
-                  {help[code] ?? message}
-                </div>
-              ))}
+              {status.diagnostics
+                .filter((d) => !config?.safeMode || d.code !== 'safe_mode')
+                .map(({ code, message }, index) => (
+                  <div
+                    className={'diagnostic ' + (code.startsWith('plugins_') ? '' : 'warn')}
+                    key={index}
+                  >
+                    {code.startsWith('plugins_') ? <InfoIcon /> : <TriangleAlert />}
+                    {help[code] ?? message}
+                  </div>
+                ))}
               {config?.safeMode && (
                 <div className="diagnostic warn">
                   <ShieldCheck />

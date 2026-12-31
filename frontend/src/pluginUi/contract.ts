@@ -95,7 +95,7 @@ export interface AarPluginUiHost {
     reload(): Promise<void>
     save(): Promise<void>
   }
-  panel: { setDirty(dirty: boolean): void }
+  panel: { readonly draft?: string; setDirty(dirty: boolean, draft?: string): void }
   navigation: {
     openContribution(id: string): Promise<void>
     openRecovery(): Promise<void>
@@ -116,13 +116,13 @@ type Method = {
 export type FrameMessage =
   | { type: 'aar:ready'; launchId: string }
   | { type: 'aar:mounted' }
-  | { type: 'aar:dirty'; dirty: boolean }
+  | { type: 'aar:dirty'; dirty: boolean; draft?: string }
   | { type: 'aar:resize'; height: number }
   | { type: 'aar:shortcut'; key: 'save' }
   | { type: 'aar:error'; message: string }
   | { type: 'aar:rpc'; id: string; method: Method; params: Record<string, unknown> }
 export type HostMessage =
-  | { type: 'aar:init'; launchId: string; context: AarPluginUiContext }
+  | { type: 'aar:init'; launchId: string; draft?: string; context: AarPluginUiContext }
   | { type: 'aar:event'; event: UiEvent }
   | { type: 'aar:rpcResult'; id: string; ok: true; result: unknown }
   | {

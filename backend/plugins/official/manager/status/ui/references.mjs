@@ -29,10 +29,8 @@ export function references({ el, line, action, panel, run, writable }) {
   )
   add.hidden = !writable
   function change() {
-    if (base === undefined) {
-      base = config.revision
-      panel.setDirty(true)
-    }
+    base ??= config.revision
+    panel.setDirty(true, JSON.stringify({ base, rows }))
     validate()
   }
   function validate() {
@@ -84,6 +82,15 @@ export function references({ el, line, action, panel, run, writable }) {
     draw()
   }
   function sync(next) {
+    // Restore only after a fresh, authorized snapshot. Never replay a save.
+    if (!config && writable && panel.draft) {
+      const saved = JSON.parse(panel.draft)
+      base = saved.base
+      rows = saved.rows
+      config = next
+      draw()
+      change()
+    }
     if (base === undefined) return reset(next)
     config = next
     validate()
@@ -100,7 +107,7 @@ export function references({ el, line, action, panel, run, writable }) {
         action('使用服务端版本', () => reset(config)),
         action('保留草稿并更新基准', () => {
           base = config.revision
-          validate()
+          change()
         }),
       ),
     )

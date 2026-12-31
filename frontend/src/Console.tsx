@@ -1,5 +1,5 @@
 import { Info } from './Info'
-import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
+import { Component, lazy, Suspense, useLayoutEffect, useEffect, useState, type ReactNode } from 'react'
 import { LogOut, ShieldCheck, Settings2, SlidersHorizontal } from 'lucide-react'
 import { Brand } from './Brand'
 import { Recovery } from './Recovery'
@@ -7,7 +7,7 @@ import { useHost, type Access, type Host } from './useHost'
 import { Settings } from './Settings'
 import { connected, pagePackage, type Draft } from './useSettings'
 import { Frame } from './pluginUi/Frame'
-import { PluginLaunch } from './pluginUi/Launch'
+import { PluginLaunch, launchScope } from './pluginUi/Launch'
 import { useLayout } from './Layout'
 import { setting, type Contribution, type Graph } from './graph'
 
@@ -170,7 +170,7 @@ function Shell({ host }: { host: Host }) {
     const change = async () => {
       if (location.hash === previous) return
       if (
-        document.querySelector('iframe[data-dirty=true]') &&
+        document.querySelector('iframe[data-dirty=true], [data-panel-draft][data-dirty=true]') &&
         !confirm('离开会丢弃面板中未保存的草稿，确定离开？')
       ) {
         history.replaceState(null, '', location.pathname + location.search + previous)
@@ -261,6 +261,7 @@ function Shell({ host }: { host: Host }) {
       ) : null}
       {host.view && (
         <Workspace
+          hash={hash}
           setImpacted={setImpacted}
           graph={g}
           items={items}
@@ -280,6 +281,7 @@ function Shell({ host }: { host: Host }) {
   )
 }
 function Workspace({
+  hash,
   setImpacted,
   host,
   graph,
@@ -291,6 +293,7 @@ function Workspace({
   inspect,
 }: {
   host: Host
+  hash: string
   setImpacted: (ids: string[]) => void
   graph?: Graph | null
   items: Contribution[]
@@ -371,37 +374,7 @@ function Workspace({
           </Suspense>
         </Boundary>
       )}
-      {graph && current?.renderer === 'plugin-ui' && !checking && (
-        <main className="wrap">
-          <h1 className="heading">{current.label}</h1>
-          <Boundary key={current.id}>
-            <PluginLaunch host={host} item={current}>
-              {(launch) => (
-                <Frame
-                  launch={launch}
-                  inspect={() => inspect(current.pluginId)}
-                  context={{
-                    target: current.id,
-                    pluginId: current.pluginId,
-                    label: current.label,
-                    kind: 'panel',
-                    subjectId: graph.subjectId,
-                    revision: graph.revision,
-                    configRevision: status.config?.revision,
-                    hostInputs: graph.bindings
-                      .filter(
-                        (link) =>
-                          link.from.startsWith(graph.console.pluginId + '/') &&
-                          link.to.startsWith(current.pluginId + '/'),
-                      )
-                      .map((link) => link.to),
-                  }}
-                />
-              )}
-            </PluginLaunch>
-          </Boundary>
-        </main>
-      )}
+      <PluginPanel key={hash} host={host} current={current} checking={checking} inspect={inspect} />
       {[...drafts.keys()].map((id) => (
         <span hidden data-dirty key={id} />
       ))}
@@ -436,6 +409,88 @@ function Workspace({
             </section>
             {!checking && editor(current, graph)}
           </div>
+        </main>
+      )}
+    </>
+  )
+}
+
+// Keep only the current route's opaque draft. Missing authorities suspend the
+// frame; affirmative changes must evict the draft even during a partial read.
+function PluginPanel({
+  host,
+  current,
+  checking,
+  inspect,
+}: {
+  host: Host
+  current?: Contribution
+  checking: boolean
+  inspect: (id: string) => void
+}) {
+  const { graph, status, ports, panels } = host.view!
+  const [draft, setDraft] = useState<{
+    target: string
+    pluginId: string
+    scope: string
+    value: string
+  }>()
+  const invalid =
+    draft &&
+    (status.config?.safeMode ||
+      status.config?.panelOverrides?.[draft.target] === false ||
+      panels?.some((p) => p.panelId === draft.target && !p.active) ||
+      (ports &&
+        (current?.id !== draft.target ||
+          current.pluginId !== draft.pluginId ||
+          current.renderer !== 'plugin-ui')) ||
+      (graph && launchScope(graph, draft.pluginId, draft.target)?.key !== draft.scope))
+  useLayoutEffect(() => {
+    if (invalid) setDraft(undefined)
+  }, [invalid])
+  const retained = invalid ? undefined : draft
+  if (!retained && current?.renderer !== 'plugin-ui') return null
+  return (
+    <>
+      {retained && <span hidden data-panel-draft data-dirty="true" />}
+      {graph && current?.renderer === 'plugin-ui' && !checking && !host.stale && (
+        <main className="wrap">
+          <h1 className="heading">{current.label}</h1>
+          <Boundary key={current.id}>
+            <PluginLaunch host={host} item={current}>
+              {(launch) => (
+                <Frame
+                  launch={launch}
+                  draft={retained?.value}
+                  onDraft={(value) => {
+                    const scope = launchScope(graph, current.pluginId, current.id)
+                    setDraft(
+                      value !== undefined && scope
+                        ? { target: current.id, pluginId: current.pluginId, scope: scope.key, value }
+                        : undefined,
+                    )
+                  }}
+                  inspect={() => inspect(current.pluginId)}
+                  context={{
+                    target: current.id,
+                    pluginId: current.pluginId,
+                    label: current.label,
+                    kind: 'panel',
+                    subjectId: graph.subjectId,
+                    revision: graph.revision,
+                    configRevision: status.config?.revision,
+                    hostInputs: graph.bindings
+                      .filter(
+                        (link) =>
+                          link.from.startsWith(graph.console.pluginId + '/') &&
+                          link.to.startsWith(current.pluginId + '/'),
+                      )
+                      .map((link) => link.to),
+                  }}
+                />
+              )}
+            </PluginLaunch>
+          </Boundary>
         </main>
       )}
     </>
