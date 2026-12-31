@@ -12,8 +12,8 @@ import {
   type Edge,
   type Node,
 } from '@xyflow/react'
-import { Maximize, Plus, Minus, ArrowLeft } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Maximize, Plus, Minus, ArrowLeft, CloudUpload } from 'lucide-react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   type Graph,
   type Action,
@@ -29,8 +29,8 @@ import { positions, type LayoutState } from './Layout'
 import { portDisplay } from './capabilities'
 import { routeWires } from './routing'
 import { wireChanges } from './wireChanges'
-import { Card, Wire } from './Nodes'
-import { Directory, Details } from './Directory'
+import { Card, Wire, Flag } from './Nodes'
+import { Directory, Details, directoryRows } from './Directory'
 import { ImportButtons, Installer, useImport } from './Install'
 import { Preview, pages, type Plan } from './Preview'
 import type { Host } from './useHost'
@@ -48,7 +48,7 @@ type Props = {
 }
 export function Canvas(props: Props) {
   return (
-    <ReactFlowProvider>
+    <ReactFlowProvider key={props.g.subjectId}>
       <Board {...props} />
     </ReactFlowProvider>
   )
@@ -61,7 +61,26 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
   const [drag, setDrag] = useState(false)
   const [pulling, pull] = useState(false)
   const cancelled = useRef(false)
-  const [selected, select] = useState<string>()
+  const [selection, select] = useState<string>()
+  const rows = useMemo(() => directoryRows(g), [g])
+  const row = rows.find((r) => r.id === selection)
+  const selected = row && !row.missing && !row.diagnostic ? row.id : undefined
+  const rail = useRef<HTMLDivElement>(null)
+  const revealRow = useRef(false)
+  const resumeButton = useRef<{ index: number; label: string | null }>({ index: -1, label: null })
+  const [target, aim] = useState<string>()
+  const [unavailable, fail] = useState(false)
+  const frame = useRef(0)
+  function stopMove() {
+    cancelAnimationFrame(frame.current)
+    aim(undefined)
+    fail(false)
+  }
+
+  useEffect(() => {
+    if (selection && !row) select(undefined)
+  }, [selection, row])
+
   const [detail, show] = useState<string>()
   const [focusedWire, focusWire] = useState<string>()
   const [focusedPort, focusPort] = useState<string>()
@@ -108,13 +127,6 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
   useEffect(() => {
     move((prev) => positions(g, prev))
   }, [g.revision])
-  const inventory = g.packages.map(nodeId).join('|')
-  const previous = useRef(inventory)
-  useEffect(() => {
-    if (!initialized || inventory === previous.current) return
-    previous.current = inventory
-    if (!layout.current?.revision && !Object.keys(layout.current?.nodes ?? {}).length) void fit()
-  }, [initialized, inventory])
   const applied = useRef(-1)
   useEffect(() => {
     if (!initialized || applied.current === layout.reset) return
@@ -126,22 +138,70 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
     else fit()
   }, [layout.reset, !!initialized && Object.keys(measurements).length > 0 ? 'ready' : 'loading'])
   function locate(id: string) {
+    stopMove()
     select(id)
     setAdded(undefined)
     tell('')
-    priorFocus.current = document.activeElement as HTMLElement
-    const node = flow.getNode(id)
-    if (!node) {
-      show(id)
+    priorFocus.current = null
+    if (rows.some((r) => r.id === id && !r.missing && !r.diagnostic)) aim(id)
+  }
+  // A request expires on selection change, manual navigation or loss of the node.
+  useLayoutEffect(() => {
+    if (!target) return
+    if (target !== selected) {
+      stopMove()
       return
     }
-    const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 300
-    void flow.fitView({ nodes: [node], maxZoom: 1, padding: 0.2, duration })
-  }
+    const node = flow.getNode(target)
+    const size = measurements[target]
+    if (!node || !size?.width || !size.height || !bounds.width || !bounds.height) {
+      const timer = setTimeout(() => fail(true), 800)
+      return () => clearTimeout(timer)
+    }
+    aim(undefined)
+    fail(false)
+    const from = flow.getViewport(),
+      { x, y } = node.position
+    const width = bounds.width - 40,
+      height =
+        bounds.height -
+        20 -
+        Math.max(94, (board.current?.querySelector<HTMLElement>('.hint')?.offsetHeight ?? 0) + 32)
+    const left = from.x + x * from.zoom,
+      top = from.y + y * from.zoom
+    if (
+      from.zoom >= 0.5 &&
+      left >= 20 &&
+      top >= 20 &&
+      left + size.width * from.zoom <= 20 + width &&
+      top + size.height * from.zoom <= 20 + height
+    )
+      return
+    const z = Math.min(1, Math.max(0.85, from.zoom), width / size.width, height / size.height)
+    const dx = 20 + (width - size.width * z) / 2 - x * z - from.x,
+      dy = 20 + (height - size.height * z) / 2 - y * z - from.y
+    const start = performance.now(),
+      reduce = matchMedia('(prefers-reduced-motion: reduce)').matches
+    function step(now: number) {
+      const t = reduce ? 1 : 1 - (1 - Math.min(1, (now - start) / 220)) ** 3
+      void flow.setViewport({
+        x: from.x + dx * t,
+        y: from.y + dy * t,
+        zoom: from.zoom + (z - from.zoom) * t,
+      })
+      if (t < 1) frame.current = requestAnimationFrame(step)
+    }
+    step(start)
+  }, [target, selected, measurements, bounds, initialized])
+  useLayoutEffect(() => () => cancelAnimationFrame(frame.current), [selected, layout.reset])
+  const consumed = useRef<string | undefined>(undefined)
   useEffect(() => {
-    if (focus && initialized) {
+    if (!focus) consumed.current = undefined
+    else if (initialized && consumed.current !== focus) {
+      consumed.current = focus
       locate(focus)
       show(focus)
+      revealRow.current = true
     }
   }, [focus, initialized])
   function clear() {
@@ -154,11 +214,13 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
     setLine(undefined)
     show(undefined)
     tell('')
-    requestAnimationFrame(() => priorFocus.current?.focus())
+    setResume(undefined)
   }
-  function inspect(id: string, l?: Link) {
-    if (preview) return
-    priorFocus.current = document.activeElement as HTMLElement
+  function inspect(id: string, l?: Link, fromDirectory = false) {
+    if (preview || state.loading) return
+    stopMove()
+    priorFocus.current = null
+    revealRow.current = !fromDirectory
     select(id)
     show(id)
     setLine(l)
@@ -169,6 +231,11 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
   }
   function plan(title: string, ...actions: Action[]) {
     if (locked || preview) return
+    const buttons = Array.from(document.querySelectorAll('.wide button'))
+    resumeButton.current = {
+      index: buttons.indexOf(document.activeElement!),
+      label: document.activeElement?.textContent ?? null,
+    }
     setResume({ start, replace })
     setPulse(undefined)
     setPreview({ title, actions, base: g })
@@ -181,11 +248,10 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
     setPreview(undefined)
     setImpact(undefined)
     tell('')
-    if (preview?.base.revision === g.revision && resume?.replace) {
+    if (preview?.base.revision === g.revision && resume?.start) {
       setStart(resume.start)
       setReplace(resume.replace)
     }
-    if (!detail) priorFocus.current?.focus({ preventScroll: true })
   }
   function done(id?: string, next?: Graph) {
     const wire = preview?.actions.find((a) => a.kind === 'connect')
@@ -194,10 +260,9 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
       next?.subjectId === g.subjectId &&
       next.bindings.find((l) => l.from === wire.from && l.to === wire.to)
     if (confirmed) setPulse(linkId(confirmed))
-    clear()
-    select(undefined)
+    if (preview || detail) clear()
     setAdded(id)
-    tell(wire && !confirmed ? '连接待核对' : id ? '' : '已提交')
+    tell(wire && !confirmed ? '连接待核对' : '已提交')
   }
   function check(key: string) {
     return start ? mismatch(g, ports, start, key, replace) : ''
@@ -215,9 +280,9 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
     else plan('确认连接', action)
   }
   function pick(key: string) {
-    if (preview || locked) return
+    if (preview || locked || state.loading) return
     setPulse(undefined)
-    if (!start) priorFocus.current = document.activeElement as HTMLElement
+    if (!start && !detail) priorFocus.current = document.activeElement as HTMLElement
     if (start === key) {
       clear()
       return
@@ -253,9 +318,69 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
       (!p.installed || !p.trusted || p.digest !== p.installedDigest),
   )
   const wide = !!(detail || preview || (start && !pulling))
+  const mode = preview ? 'plan' : start && !pulling ? 'ports' : detail ? 'details' : 'directory'
+  const lastMode = useRef('directory')
+  useLayoutEffect(() => {
+    const previous = lastMode.current
+    lastMode.current = mode
+    if (mode === previous) return
+    if (wide) {
+      const trigger =
+        previous === 'plan' && !preview
+          ? document.querySelectorAll<HTMLButtonElement>('.wide button')[resumeButton.current.index]
+          : null
+      if (trigger && trigger.textContent === resumeButton.current.label) trigger.focus()
+      else back.current?.focus({ preventScroll: true })
+      return
+    }
+    const item = rail.current?.querySelector<HTMLElement>('[aria-current=true]')
+    const destination =
+      priorFocus.current?.isConnected && priorFocus.current !== document.body
+        ? priorFocus.current
+        : (item ?? rail.current?.querySelector<HTMLElement>('input[type=search]'))
+    destination?.focus({ preventScroll: true })
+    if (revealRow.current) item?.scrollIntoView({ block: 'nearest' })
+    priorFocus.current = null
+    revealRow.current = false
+  }, [mode])
+  const internal = useRef(false)
+  const accepting = !wide && !locked && !state.manual && !state.item && !state.loading && !pulling
   useEffect(() => {
-    if (preview || (detail && !start)) back.current?.focus({ preventScroll: true })
+    if (!accepting) setDrag(false)
+    function begin() {
+      internal.current = true
+      setDrag(false)
+    }
+    function end() {
+      internal.current = false
+      setDrag(false)
+    }
+    function guard(e: DragEvent) {
+      if (e.dataTransfer?.types.includes('Files')) e.preventDefault()
+      if (e.type === 'drop') end()
+    }
+    window.addEventListener('dragstart', begin, true)
+    window.addEventListener('dragend', end)
+    window.addEventListener('blur', end)
+    window.addEventListener('drop', guard)
+    window.addEventListener('dragover', guard)
+    document.addEventListener('visibilitychange', end)
+    return () => {
+      window.removeEventListener('dragstart', begin, true)
+      window.removeEventListener('dragend', end)
+      window.removeEventListener('blur', end)
+      window.removeEventListener('drop', guard)
+      window.removeEventListener('dragover', guard)
+      document.removeEventListener('visibilitychange', end)
+    }
+  }, [accepting])
+  useEffect(() => {
     function escape(e: KeyboardEvent) {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return
+      if (e.key === 'Escape' && drag) {
+        setDrag(false)
+        return
+      }
       if (
         e.key === 'Escape' &&
         !state.item &&
@@ -267,7 +392,7 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
     }
     window.addEventListener('keydown', escape)
     return () => window.removeEventListener('keydown', escape)
-  }, [preview, detail, start, state.item, state.manual, host.busy, g.revision])
+  }, [drag, preview, detail, start, state.item, state.manual, host.busy, g.revision])
   const reviewing = preview && preview.base.revision === g.revision && !host.stale
   const after = reviewing && preview.actions.some((a) => a.from && a.to) ? impact : undefined
   const delta = useMemo(() => wireChanges(g, after), [g, after])
@@ -306,7 +431,10 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
   function changes(batch: NodeChange[]) {
     const sizes = batch.filter((x) => x.type === 'dimensions')
     if (sizes.length)
-      measure((prev) => ({ ...prev, ...Object.fromEntries(sizes.map((x) => [x.id, x.dimensions])) }))
+      measure((prev) => ({
+        ...prev,
+        ...Object.fromEntries(sizes.map((x) => [x.id, x.dimensions])),
+      }))
     const moves = batch.filter((x) => x.type === 'position' && x.position)
     if (moves.length) {
       const next = Object.fromEntries(
@@ -333,7 +461,10 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
     }),
   )
   const links = useMemo(
-    () => [...g.bindings, ...(after?.bindings.filter((l) => delta.get(linkId(l)) === 'added') ?? [])],
+    () => [
+      ...g.bindings,
+      ...(after?.bindings.filter((l) => delta.get(linkId(l)) === 'added') ?? []),
+    ],
     [g, after, delta],
   )
   const paths = useMemo(() => {
@@ -387,7 +518,9 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
         focusedWire === linkId(l) ? 3 : route?.short ? 2 : emphasize || pulse === linkId(l) ? 1 : 0,
       ariaLabel:
         (change
-          ? { added: '拟新增', removed: '拟断开', activated: '将生效', inactive: '将失效' }[change] + ' '
+          ? { added: '拟新增', removed: '拟断开', activated: '将生效', inactive: '将失效' }[
+              change
+            ] + ' '
           : '') + linkId(l),
       domAttributes: {
         onFocus: () => focusWire(linkId(l)),
@@ -426,6 +559,13 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
             : undefined,
     }
   })
+  function offerDrop(e: React.DragEvent) {
+    if (internal.current || !e.dataTransfer.types.includes('Files')) return
+    e.preventDefault()
+    const allowed = accepting && !document.querySelector('dialog[open]')
+    e.dataTransfer.dropEffect = allowed ? 'copy' : 'none'
+    setDrag(allowed)
+  }
   function saveView() {
     layout.update({ viewport: flow.getViewport(), nodes: coords })
   }
@@ -442,35 +582,52 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
       </div>
       <div
         className={'work ' + (drag ? 'dragging' : '')}
-        onDragOver={(e) => {
-          if (e.dataTransfer.types.includes('Files')) {
-            e.preventDefault()
-            setDrag(true)
-          }
-        }}
+        onDragEnter={offerDrop}
+        onDragOver={offerDrop}
         onDragLeave={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Element)) setDrag(false)
+          if (
+            !(e.relatedTarget instanceof globalThis.Node) ||
+            !e.currentTarget.contains(e.relatedTarget)
+          )
+            setDrag(false)
         }}
         onDrop={(e) => {
-          e.preventDefault()
           setDrag(false)
-          if (preview || host.busy) return
-          clear()
+          if (internal.current || !e.dataTransfer.types.includes('Files')) return
+          e.preventDefault()
+          if (!accepting || document.querySelector('dialog[open]')) return
           const files = Array.from(e.dataTransfer.items).filter((f) => f.kind === 'file')
-          if (files.length !== 1) {
-            state.setProgress('一次请拖入一个文件夹')
-            return
+          if (files.length !== 1) return state.setProgress('一次请拖入一个文件夹')
+          let entry
+          try {
+            entry = files[0].webkitGetAsEntry?.()
+          } catch {
+            entry = null
           }
-          void state.start(files[0].webkitGetAsEntry?.() ?? null)
+          if (!entry?.isDirectory) return state.setProgress('请拖入完整文件夹，或选择文件夹')
+          void state.start(entry)
         }}
       >
-        <div className="rail" hidden={wide}>
+        {drag && accepting && (
+          <div className="dropTarget">
+            <div>
+              <CloudUpload />
+              松开以检查插件文件夹<small>一次一个文件夹 · 确认前不会安装</small>
+            </div>
+          </div>
+        )}
+        <div ref={rail} className="rail directory" hidden={wide}>
           <Directory
-            g={g}
-            selected={selected}
+            rows={rows}
+            hidden={wide}
+            selected={row?.id}
             locate={locate}
-            rescan={() => host.run('host/rescan', {})}
-            locked={locked}
+            inspect={(id) => inspect(id, undefined, true)}
+            choose={() => state.chooser.current?.click()}
+            rescan={state.rescan}
+            scanning={state.scanning}
+            scanFailed={state.scanFailed}
+            locked={locked || state.loading}
           />
           <ImportButtons state={state} host={host} />
         </div>
@@ -544,16 +701,24 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
             minZoom={0.05}
             maxZoom={8}
             nodesDraggable={!layout.saving}
-            nodesConnectable={!preview && !locked}
+            nodesConnectable={!preview && !locked && !state.loading}
             deleteKeyCode={null}
+            onNodeDragStart={stopMove}
             onNodeDragStop={(_, n) =>
-              layout.update({ nodes: { ...coords, [n.id]: n.position }, viewport: flow.getViewport() })
+              layout.update({
+                nodes: { ...coords, [n.id]: n.position },
+                viewport: flow.getViewport(),
+              })
             }
+            onMoveStart={(e) => {
+              if (e) stopMove()
+            }}
             onMoveEnd={(event, viewport) => {
               if (event && !layout.saving) layout.update({ viewport, nodes: coords })
             }}
             onPaneClick={() => {
               if (!preview) {
+                stopMove()
                 clear()
                 select(undefined)
               }
@@ -561,7 +726,9 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
             onNodeClick={(event, node) => {
               if (!(event.target as Element).closest('button,.port')) inspect(node.id)
             }}
-            onEdgeClick={(_, e) => inspect(e.source, { from: e.sourceHandle!, to: e.targetHandle! })}
+            onEdgeClick={(_, e) =>
+              inspect(e.source, { from: e.sourceHandle!, to: e.targetHandle! })
+            }
             onConnectStart={(_, p) => {
               setPulse(undefined)
               cancelled.current = false
@@ -596,15 +763,28 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
             <Background gap={20} size={1} color="#c3cbe3" />
           </ReactFlow>
           <div className="tools actions">
-            <button aria-label="缩小" onClick={() => flow.zoomOut().then(saveView)}>
+            <button
+              aria-label="缩小"
+              onClick={() => {
+                stopMove()
+                void flow.zoomOut().then(saveView)
+              }}
+            >
               <Minus />
             </button>
             <Zoom />
-            <button aria-label="放大" onClick={() => flow.zoomIn().then(saveView)}>
+            <button
+              aria-label="放大"
+              onClick={() => {
+                stopMove()
+                void flow.zoomIn().then(saveView)
+              }}
+            >
               <Plus />
             </button>
             <button
               onClick={() => {
+                stopMove()
                 void fit().then(saveView)
               }}
             >
@@ -616,12 +796,29 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
             <div className="hint actions" role="status">
               {hint}
               {active && <button onClick={() => open(active.id)}>打开{active.label}</button>}
-              {candidate && !wide && (
-                <button disabled={locked} className="primary" onClick={() => state.setItem(candidate)}>
+              {selected && !wide && !hint && !active && (
+                <>
+                  <bdi className="clip">{row?.title}</bdi>
+                  {row?.pkg && <Flag pkg={row.pkg} />}
+                  {unavailable && (
+                    <>
+                      暂时无法定位节点<button onClick={() => locate(selected)}>重新定位</button>
+                    </>
+                  )}
+                </>
+              )}
+              {candidate && !wide && !hint && !active && (
+                <button
+                  disabled={locked || state.loading}
+                  className="primary"
+                  onClick={() => state.setItem(candidate)}
+                >
                   核对安装与授权
                 </button>
               )}
-              {selected && !wide && <button onClick={() => inspect(selected)}>查看详情</button>}
+              {selected && !wide && !active && !hint && (
+                <button onClick={() => inspect(selected, undefined, true)}>查看详情</button>
+              )}
             </div>
           )}
         </div>

@@ -1,0 +1,251 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-library/react'
+import { Canvas } from './Canvas'
+import { directoryRows } from './Directory'
+import { packageStatus } from './Nodes'
+import type { Graph, Package } from './graph'
+import type { LayoutState } from './Layout'
+import type { Host } from './useHost'
+
+const fitView = vi.fn()
+vi.mock('@xyflow/react', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@xyflow/react')>()),
+  ReactFlow: () => null,
+  useReactFlow: () => ({ fitView, getInternalNode: () => undefined, getNode: () => undefined }),
+  useViewport: () => ({ zoom: 1, x: 0, y: 0 }),
+  useNodesInitialized: () => true,
+}))
+beforeEach(() => {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  )
+})
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  vi.clearAllMocks()
+})
+const pkg = (id: string, path: string, extra: Partial<Package> = {}) =>
+  ({
+    manifest: { pluginId: id, name: '记录', parts: [] },
+    relativePath: path,
+    groupPath: path.split('/').slice(0, -1).join('/'),
+    installed: true,
+    trusted: true,
+    enabled: false,
+    grants: [],
+    ...extra,
+  }) as Package
+const graph: Graph = {
+  subjectId: 'a',
+  revision: 1,
+  packages: [pkg('two', 'team/group/b'), pkg('one', 'team/group/a', { enabled: true })],
+  console: { pluginId: 'host.console', parts: [] },
+  bindings: [],
+  detached: [],
+  gaps: [],
+  retainedBindings: [],
+  compatibility: [],
+  absent: [{ pluginId: 'lost', installedVersion: '2.0' }],
+  diagnostics: [{ code: 'invalid_manifest', message: 'bad/path' }],
+}
+const call = vi.fn().mockResolvedValue(graph)
+function board(g = graph, flags: Partial<Host> = {}) {
+  return (
+    <Canvas
+      title="插件画布"
+      host={{ call, view: { graph: g }, run: vi.fn(), ...flags } as Host}
+      g={g}
+      open={vi.fn()}
+      setImpacted={vi.fn()}
+      layout={{ reset: 0 } as LayoutState}
+    />
+  )
+}
+const button = (name: string | RegExp) => screen.getByRole('button', { name })
+const search = () => screen.getByRole('searchbox') as HTMLInputElement
+const query = (value: string) => fireEvent.change(search(), { target: { value } })
+const tree = () => screen.getByRole('group', { name: '目录条目' })
+
+it('keeps distinct labels and counts only outstanding issues once per row', () => {
+  const states: Partial<Package>[] = [
+    { enabled: true },
+    {},
+    { trusted: false },
+    { installed: false, trusted: false },
+    { pendingRestart: true },
+    { pendingRestart: true, fault: 'failed' },
+    { fault: 'failed', conflict: true },
+  ]
+  const packages = states.map((state, i) => pkg('p' + i, 'path' + i, state))
+  expect(packages.map((p) => packageStatus(p).label)).toEqual([
+    '已启用',
+    '已停用',
+    '待授权',
+    '已发现',
+    '待重启',
+    '故障',
+    '冲突',
+  ])
+  const rows = directoryRows({ ...graph, packages })
+  expect(rows.filter((r) => r.attention)).toHaveLength(5)
+  expect(rows[6]).toMatchObject({ id: 'conflict/path6', subtitle: 'path6' })
+})
+it('intersects search and attention across all sources, including missing and scan-only matches', () => {
+  render(board())
+  query(' TEAM / group \\ a ')
+  expect(button(/记录 · one/).textContent).toContain('one')
+  fireEvent.click(button('待处理 2'))
+  expect(screen.getByText('没有匹配的条目')).toBeTruthy()
+  query('lost')
+  expect(screen.queryByText('没有匹配的条目')).toBeNull()
+  expect(within(tree()).getAllByRole('button')).toHaveLength(1)
+  fireEvent.click(button(/lost/))
+  expect(button('查看详情')).toBeTruthy()
+  query('invalid_manifest')
+  expect(screen.queryByText('查看详情')).toBeNull()
+  fireEvent.click(button(/扫描异常/))
+  expect(screen.queryByText('查看详情')).toBeNull()
+  expect(screen.getByText(/请检查清单格式/)).toBeTruthy()
+  fireEvent.keyDown(search(), { key: 'Escape', isComposing: true })
+  expect(search().value).toBe('invalid_manifest')
+  fireEvent.keyDown(search(), { key: 'Escape' })
+  expect(search().value).toBe('')
+  expect(document.activeElement).toBe(search())
+})
+it('moves the tab stop independently of selection and restores hidden scroll and focus through details', () => {
+  render(board())
+  query('team')
+  fireEvent.keyDown(search(), { key: 'ArrowDown' })
+  const first = button(/记录 · one/),
+    last = button(/记录 · two/)
+  expect(document.activeElement).toBe(first)
+  fireEvent.keyDown(first, { key: 'End' })
+  expect(document.activeElement).toBe(last)
+  expect(first.tabIndex).toBe(-1)
+  expect(last.hasAttribute('aria-current')).toBe(false)
+  fireEvent.click(last)
+  expect(screen.queryByText(/文件缺失/)).toBeNull()
+  const box = tree()
+  box.scrollTop = 211
+  const inspect = button('查看详情')
+  inspect.focus()
+  fireEvent.click(inspect)
+  box.scrollTop = 0
+  expect(document.activeElement).toBe(button('返回目录'))
+  fireEvent.click(button('返回目录'))
+  expect(tree().scrollTop).toBe(211)
+  expect(document.activeElement).toBe(last)
+  expect(search().value).toBe('team')
+  expect(last.getAttribute('aria-current')).toBe('true')
+})
+it('keeps a removed package selected only while its installation remains and previews actual uninstall', async () => {
+  const { rerender } = render(board())
+  fireEvent.click(button(/记录 · one/))
+  const g = {
+    ...graph,
+    revision: 2,
+    packages: [pkg('new', 'a')],
+    absent: [{ pluginId: 'one', installedVersion: '1.3' }],
+  }
+  rerender(board(g))
+  expect(fitView).toHaveBeenCalledTimes(1)
+  expect(button(/one · 文件缺失/).getAttribute('aria-current')).toBe('true')
+  fireEvent.click(button('查看详情'))
+  expect(screen.getByText(/安装版本 1.3/)).toBeTruthy()
+  const remove = button('卸载插件')
+  remove.focus()
+  fireEvent.click(remove)
+  await waitFor(() =>
+    expect(call.mock.calls[0]?.[2].actions).toEqual([{ kind: 'uninstall', pluginId: 'one' }]),
+  )
+  fireEvent.click(button('取消'))
+  expect(document.activeElement).toBe(button('卸载插件'))
+  fireEvent.click(button('返回目录'))
+  rerender(board({ ...g, revision: 3, absent: [] }))
+  expect(screen.queryByText('查看详情')).toBeNull()
+  expect(document.querySelector('.leaf[aria-current]')).toBeNull()
+})
+it('does not advertise or consume internal, blocked, cancelled or malformed drops', () => {
+  const { container, rerender } = render(board())
+  const work = container.querySelector('.work')!
+  const overlay = () => container.querySelector('.dropTarget')
+  const files = {
+    dataTransfer: {
+      types: ['Files'],
+      items: [{ kind: 'file', webkitGetAsEntry: () => ({ isDirectory: false }) }],
+    },
+  }
+  const text = { dataTransfer: { types: ['text/plain'] } }
+  fireEvent.dragOver(work, text)
+  expect(overlay()).toBeNull()
+  fireEvent.dragStart(work)
+  fireEvent.dragOver(work, files)
+  expect(overlay()).toBeNull()
+  fireEvent.dragEnd(work)
+  for (const flags of [{ stale: true }, { busy: true }]) {
+    rerender(board(graph, flags))
+    fireEvent.dragOver(work, files)
+    expect(overlay()).toBeNull()
+  }
+  rerender(board())
+  fireEvent.click(button(/记录 · two/))
+  fireEvent.dragEnter(work, files)
+  expect(overlay()).toBeTruthy()
+  fireEvent.blur(window)
+  expect(overlay()).toBeNull()
+  fireEvent.drop(work, files)
+  expect(screen.getByText(/请拖入完整文件夹/)).toBeTruthy()
+  expect(button(/记录 · two/).getAttribute('aria-current')).toBe('true')
+  fireEvent.click(button('查看详情'))
+  fireEvent.dragOver(work, files)
+  expect(overlay()).toBeNull()
+  fireEvent.drop(work, text)
+  fireEvent.drop(work, files)
+  expect(button('返回目录')).toBeTruthy()
+  expect(call).not.toHaveBeenCalled()
+})
+
+it('keeps rescan focus, suppresses double clicks and invalidates state on subject change', async () => {
+  let finish!: (value: unknown) => void
+  const run = vi.fn(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+  )
+  const { rerender } = render(board(graph, { run: run as Host['run'] }))
+  query('team')
+  fireEvent.click(button(/记录 · one/))
+  const refresh = button('重新扫描')
+  refresh.focus()
+  fireEvent.click(refresh)
+  fireEvent.click(refresh)
+  expect(run).toHaveBeenCalledTimes(1)
+  expect(refresh.getAttribute('aria-busy')).toBe('true')
+  finish(undefined)
+  await screen.findByText(/未确认扫描结果/)
+  expect(document.activeElement).toBe(refresh)
+  expect(search().value).toBe('team')
+  rerender(board({ ...graph, subjectId: 'new' }))
+  expect(search().value).toBe('')
+  expect(document.querySelector('.leaf[aria-current]')).toBeNull()
+})
+
+it('keeps conflict paths distinct and does not propose authorization for an isolated node', () => {
+  const packages = ['a', 'b'].map((path) => pkg('shared', 'team/' + path, { conflict: true }))
+  render(board({ ...graph, packages }))
+  query('shared')
+  const matches = within(tree()).getAllByRole('button')
+  expect(matches.map((e) => e.textContent)).toEqual(['记录team/a冲突', '记录team/b冲突'])
+  fireEvent.click(matches[1])
+  expect(matches[1].getAttribute('aria-current')).toBe('true')
+  fireEvent.click(button('查看详情'))
+  expect(screen.queryByText('核对安装与授权')).toBeNull()
+  expect(screen.queryByText('卸载插件')).toBeNull()
+})
