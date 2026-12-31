@@ -126,7 +126,7 @@ export async function mount(root, host) {
 }
 ```
 
-- 定位请求由 `host.context.focus` 携带 `pluginId` 和每次变化的 `nonce`。用 `host.panel.setImpacted(ids)` 标记预览将移除的贡献，取消或结束时传空数组。工作区用 `host.panel.setDirty(true, draft)` 提交的字符串可在同会话内跨页面恢复，权限、绑定、包或主体变化时失效。
+- 定位请求由 `host.context.focus` 携带 `pluginId` 和每次变化的 `nonce`。用 `host.panel.setImpacted(ids)` 标记预览将移除的贡献，取消或结束时传空数组。工作区用 `host.panel.setDirty(true, draft)` 提交的字符串可在同会话内跨页面恢复，停用面板或权限、绑定、包、主体变化时失效。宿主恢复页在停用有本窗草稿的面板前提供取消和返回编辑。跨窗停用时旧面板失去访问权，宿主清除对应草稿并提示编辑者。若 `host.context.draftDiscarded` 为 true，工作区应按最新快照标明实际恢复版本，不得重放旧草稿。
 - `snapshot` 返回 `graph`、`layout`、`layoutError`、`pluginsPath`、`panelOverrides` 和 `contributions`。布局不可用时仍能读图。插件管理命令 `rescan` 仅返回 `subjectId`、`ready` 和 `pluginsDirectoryExists`，扫描后用 `snapshot` 核对插件变化。查询操作 `preflight` 和命令操作 `commit` 共用顶层 `expectedSubjectId`、图的 `expectedRevision`、唯一 `changeId` 和 `payload.actions`。仅接受 connect、disconnect、enable、disable、revoke、uninstall。保存布局用 `save-layout`、布局自己的修订和 `payload: { viewport, nodes }`。冲突时从 `error.details.current` 核对布局并由用户决定如何合并。
 - `host.plugins.stageReview([{path, file}], targetPort?)` 传包内相对路径、File 和可选的完整命令端口键。`host.navigation.reviewPlugin(pluginId)` 复核磁盘包。宿主验证实时权限后打开受信弹窗，用户确认后才执行安装和授权。两者返回 `outcome`（committed、cancelled 或 locate）及可选的 `pluginId`、`contributionId`。提交后重新读取快照。
 

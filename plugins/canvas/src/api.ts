@@ -19,6 +19,7 @@ type Context = {
   target: string
   label: string
   subjectId: string
+  draftDiscarded?: boolean
   focus?: { pluginId: string; nonce: string }
 }
 export interface Bridge {

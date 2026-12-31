@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react'
 import { disconnected, Reconnect } from './PanelConnections'
 import { Info } from './Info'
 import {
@@ -39,11 +40,13 @@ export function Recovery({
   host,
   open,
   title,
+  hasDraft,
   onDraftStart,
 }: {
   host: Host
   open: (id: string) => void
   title: string
+  hasDraft: (id: string) => boolean
   onDraftStart: () => void
 }) {
   const { view, busy, stale, message, backup, run, publish } = host
@@ -229,12 +232,13 @@ export function Recovery({
                                 </button>
                               ))}
                             {panel.enabled && (panel.active || !panel.reason) && (
-                              <button
-                                disabled={locked || !status.ready}
-                                onClick={() => publish(path + '/disable')}
-                              >
-                                停用
-                              </button>
+                              <DisablePanel
+                                key={config?.revision}
+                                dirty={hasDraft(panel.panelId)}
+                                locked={locked || !status.ready}
+                                open={() => open(panel.panelId)}
+                                disable={() => publish(path + '/disable')}
+                              />
                             )}
                           </div>
                         </article>
@@ -437,5 +441,58 @@ function PortList({ data }: { data: Ports | null }) {
         </table>
       )}
     </section>
+  )
+}
+
+function DisablePanel({
+  dirty,
+  locked,
+  open,
+  disable,
+}: {
+  dirty: boolean
+  locked: boolean
+  open: () => void
+  disable: () => void
+}) {
+  const [confirming, confirm] = useState(false)
+  const restoreFocus = useRef(false)
+  if (!dirty || !confirming)
+    return (
+      <button
+        ref={(button) => {
+          if (button && restoreFocus.current) {
+            restoreFocus.current = false
+            button.focus()
+          }
+        }}
+        disabled={locked}
+        onClick={() => (dirty ? confirm(true) : disable())}
+      >
+        停用
+      </button>
+    )
+  return (
+    <div role="group" aria-label="停用面板" className="disablePanel">
+      <span>停用会丢弃本窗口中此面板未保存的更改。</span>
+      <div className="actions">
+        <button
+          autoFocus
+          disabled={locked}
+          onClick={() => {
+            restoreFocus.current = true
+            confirm(false)
+          }}
+        >
+          取消
+        </button>
+        <button disabled={locked} className="error" onClick={disable}>
+          确认停用
+        </button>
+        <button disabled={locked} className="primary" onClick={open}>
+          返回编辑
+        </button>
+      </div>
+    </div>
   )
 }

@@ -51,7 +51,13 @@ export function useLayout(host: Host) {
   }, [base, draft])
   const [undo, setUndo] = useState<Layout>()
   const [latest, setLatest] = useState<Layout>()
-  const [message, setMessage] = useState('')
+  const [message, setMessage] = useState(() =>
+    host.bridge?.context.draftDiscarded && remote && !initial
+      ? remote.revision === 0
+        ? '· 已恢复初始布局'
+        : '· 已恢复上次保存的版本'
+      : '',
+  )
   const [saving, setSaving] = useState(false)
   const [reset, setReset] = useState(0)
   const locked = useRef(false)

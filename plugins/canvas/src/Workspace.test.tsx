@@ -245,3 +245,20 @@ it.each([new Rejection(409, 'revision_conflict'), new DOMException('timeout', 'T
     expect(call).toHaveBeenCalledTimes(2)
   },
 )
+
+it.each([0, 5])(
+  'shows the actual restored layout r%s after a discarded workspace draft',
+  (revision) => {
+    const h = host(vi.fn())
+    h.view!.layout = { ...layout, revision }
+    h.bridge = { context: { draftDiscarded: true } } as unknown as Bridge
+    function Example() {
+      return useLayout(h).controls
+    }
+    render(<Example />)
+    expect(screen.getByRole('status').textContent).toContain(
+      revision ? '布局 r5 · 已恢复上次保存的版本' : '布局 r0 · 已恢复初始布局',
+    )
+    expect((screen.getByText('保存布局') as HTMLButtonElement).disabled).toBe(true)
+  },
+)

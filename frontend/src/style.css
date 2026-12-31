@@ -1052,3 +1052,15 @@ nav a.atRisk {
   padding: 6px 0;
   width: fit-content;
 }
+.draftLoss {
+  justify-content: center;
+  color: var(--ink);
+  background: var(--cloud);
+}
+.draftLoss button {
+  color: var(--accent);
+  padding: 4px 8px;
+}
+#panels .disablePanel .actions {
+  margin-top: 8px;
+}

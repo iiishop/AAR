@@ -1586,3 +1586,118 @@ it('shows a single read-only state and management scope before reconnecting an a
   fireEvent.click(screen.getByText('取消'))
   expect(post).not.toHaveBeenCalled()
 })
+
+it.each(['cancel', 'peer', 'dismiss', 'unrelated', 'clean'])(
+  'scopes disable and draft loss to one workspace (%s)',
+  async (mode) => {
+    const target = 'demo/main/ui'
+    const hash = '#/' + encodeURIComponent(target)
+    history.replaceState(null, '', hash)
+    const writes: string[] = []
+    const data = mount(async (path) => {
+      if (path.endsWith('/ui-launch'))
+        return Response.json({
+          target,
+          launchToken: 'ticket',
+          launchId: 'demo',
+          entryUrl: '/api/plugin-ui/ticket/__aar_host__.html',
+          kind: 'panel',
+          digest: '1',
+        })
+      if (path.endsWith('/disable')) writes.push(path)
+      return Response.json({ revision: 2 })
+    })
+    const item = {
+      id: target,
+      contract: 'Manager.UI.Panel',
+      renderer: 'plugin-ui',
+      pluginId: 'demo',
+      label: '工作区',
+      panel: { layout: 'workspace' },
+    }
+    data['plugins/graph'] = {
+      subjectId: 'subject',
+      revision: 1,
+      bindings: [],
+      gaps: [],
+      compatibility: [],
+      console: { pluginId: 'host.console', parts: [] },
+      packages: [
+        {
+          manifest: { pluginId: 'demo', parts: [], name: 'Demo' },
+          trusted: true,
+          enabled: true,
+          effective: true,
+          grants: ['ui.execute'],
+          digest: '1',
+        },
+      ],
+    }
+    function snapshot(disabled?: string) {
+      const status = data['host/status'] as { config: typeof config }
+      status.config = { ...config, panelOverrides: disabled ? { [disabled]: false } : {} }
+      data['ports/console'] = {
+        ports: [],
+        contributions: [item, homePanel].filter((c) => c.id !== disabled),
+      }
+      data['host/panels'] = {
+        revision: 1,
+        panels: [item, homePanel].map((c) => ({
+          panelId: c.id,
+          label: c.label,
+          enabled: c.id !== disabled,
+          active: c.id !== disabled,
+        })),
+      }
+    }
+    snapshot()
+    const first = await handshake()
+    if (mode !== 'clean') {
+      first.port.postMessage({ type: 'aar:dirty', dirty: true, draft: 'private draft' })
+      await waitFor(() => expect(first.frame.dataset.dirty).toBe('true'))
+    }
+    if (mode === 'cancel' || mode === 'clean') {
+      await moveTo('#recovery')
+      const row = (await screen.findByText('工作区', { selector: 'b' })).closest('article')!
+      fireEvent.click(row.querySelector('.actions button')!)
+      if (mode === 'clean') {
+        await waitFor(() => expect(writes).toHaveLength(1))
+        expect(screen.queryByText('确认停用')).toBeNull()
+      } else {
+        expect(writes).toHaveLength(0)
+        expect(screen.getByText('确认停用')).toBeTruthy()
+        fireEvent.click(screen.getByText('取消'))
+        expect(screen.queryByText('确认停用')).toBeNull()
+        expect(document.activeElement).toBe(row.querySelector('.actions button'))
+        fireEvent.click(row.querySelector('.actions button')!)
+        fireEvent.click(screen.getByText('返回编辑'))
+        expect((await handshake()).init.draft).toBe('private draft')
+        expect(writes).toHaveLength(0)
+      }
+    } else {
+      snapshot(mode === 'unrelated' ? homePanel.id : target)
+      fireEvent.focus(window)
+      if (mode !== 'unrelated') {
+        await screen.findByText('此面板已不可用')
+        expect(document.querySelector('iframe,[data-dirty=true]')).toBeNull()
+        expect(screen.getByRole('alert').textContent).toContain('未保存的更改已丢失')
+        expect(document.body.textContent).not.toContain('private draft')
+        if (mode === 'dismiss') fireEvent.click(screen.getByText('关闭提示'))
+        snapshot()
+        fireEvent.focus(window)
+        const next = await handshake()
+        expect(next.init.draft).toBeUndefined()
+        expect(next.init).toMatchObject({ context: { draftDiscarded: true } })
+        expect(!!screen.queryByRole('alert')).toBe(mode === 'peer')
+      } else {
+        await waitFor(() => expect(screen.queryByRole('link', { name: '首页' })).toBeNull())
+        expect(first.frame.isConnected).toBe(true)
+        expect(screen.queryByRole('alert')).toBeNull()
+        await moveTo('#recovery')
+        await moveTo(hash)
+        expect((await handshake()).init.draft).toBe('private draft')
+      }
+    }
+    history.replaceState(null, '', '/')
+  },
+)

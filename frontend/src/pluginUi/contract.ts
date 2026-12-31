@@ -29,6 +29,7 @@ export type AarPluginUiContext = {
   kind: 'panel' | 'settings'
   subjectId: string
   revision: number
+  draftDiscarded?: boolean
   focus?: { pluginId: string; nonce: string }
   configRevision?: number
   hostInputs?: string[]

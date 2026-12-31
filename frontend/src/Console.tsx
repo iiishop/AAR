@@ -2,6 +2,7 @@ import { Info } from './Info'
 import { Component, useLayoutEffect, useEffect, useRef, useState, type ReactNode } from 'react'
 import { LogOut, ShieldCheck, Settings2, SlidersHorizontal } from 'lucide-react'
 import { Brand } from './Brand'
+import { usePanelDrafts } from './usePanelDrafts'
 import { Recovery } from './Recovery'
 import { useHost, type Access, type Host } from './useHost'
 import { Settings } from './Settings'
@@ -169,6 +170,7 @@ function Shell({ host, notice }: { host: Host; notice?: ReactNode }) {
     items.find((c) => isPanel(c) && c.id === navigation?.defaultPanel) ?? items.find(isPanel)
   const defaultRoute = home ? href(home.id) : '#recovery'
   const route = hash || pinnedRoute || defaultRoute
+  const panelDrafts = usePanelDrafts(host.view, route)
   const previous = useRef(hash)
   const routes = useRef({ route, defaultRoute })
   useLayoutEffect(() => {
@@ -283,6 +285,18 @@ function Shell({ host, notice }: { host: Host; notice?: ReactNode }) {
         </button>
       </header>
       {notice}
+      {[...panelDrafts.losses]
+        .filter(([, loss]) => !loss.dismissed)
+        .map(([id, loss]) => (
+          <div className="actions global draftLoss" role="alert" key={id}>
+            <span>
+              「{loss.label}」{loss.disabled ? '停用' : '访问权限变化'}时，未保存的更改已丢失。
+            </span>
+            <button className="plain" onClick={() => panelDrafts.dismiss(id)}>
+              关闭提示
+            </button>
+          </div>
+        ))}
       {choosing && (
         <dialog
           aria-label="查看连接"
@@ -323,7 +337,13 @@ function Shell({ host, notice }: { host: Host; notice?: ReactNode }) {
           </button>
         </main>
       ) : showHost ? (
-        <Recovery title="宿主恢复" host={host} open={open} onDraftStart={pinRecovery} />
+        <Recovery
+          hasDraft={(id) => panelDrafts.kept.has(id)}
+          title="宿主恢复"
+          host={host}
+          open={open}
+          onDraftStart={pinRecovery}
+        />
       ) : !current && route === '#settings' ? (
         <main className="wrap settingsHome">
           <h1 className="heading">设置</h1>
@@ -350,7 +370,7 @@ function Shell({ host, notice }: { host: Host; notice?: ReactNode }) {
       ) : null}
       {host.view && (
         <Workspace
-          route={route}
+          panelDrafts={panelDrafts}
           onDraftStart={pinRoute}
           setImpacted={setImpacted}
           graph={g}
@@ -369,7 +389,7 @@ function Shell({ host, notice }: { host: Host; notice?: ReactNode }) {
   )
 }
 function Workspace({
-  route,
+  panelDrafts,
   onDraftStart,
   setImpacted,
   host,
@@ -381,7 +401,7 @@ function Workspace({
   inspect,
 }: {
   host: Host
-  route: string
+  panelDrafts: ReturnType<typeof usePanelDrafts>
   onDraftStart: () => void
   setImpacted: (ids: string[]) => void
   graph?: Graph | null
@@ -446,7 +466,7 @@ function Workspace({
   return (
     <>
       <PluginPanel
-        route={route}
+        panelDrafts={panelDrafts}
         focus={focus}
         onImpact={(ids) => setImpacted(items.filter((c) => ids.includes(c.id)).map((c) => c.id))}
         onDraftStart={onDraftStart}
@@ -498,7 +518,7 @@ function Workspace({
 
 // A workspace can suspend across routes. Ordinary panel drafts end on confirmed departure.
 function PluginPanel({
-  route,
+  panelDrafts,
   focus,
   onImpact,
   onDraftStart,
@@ -508,7 +528,7 @@ function PluginPanel({
   inspect,
 }: {
   host: Host
-  route: string
+  panelDrafts: ReturnType<typeof usePanelDrafts>
   focus?: Focus
   onImpact: (ids: string[]) => void
   onDraftStart: () => void
@@ -516,93 +536,58 @@ function PluginPanel({
   checking: boolean
   inspect: (id: string) => void
 }) {
-  const { graph, status, ports, panels } = host.view!
-  type PanelDraft = {
-    workspace: boolean
-    route: string
-    target: string
-    pluginId: string
-    scope: string
-    value: string
-  }
-  const [drafts, setDrafts] = useState(new Map<string, PanelDraft>())
+  const { graph, status } = host.view!
   const workspace = current?.panel?.layout === 'workspace'
-  function valid(d: PanelDraft) {
-    return (
-      (d.workspace || d.route === route) &&
-      !status.config?.safeMode &&
-      status.config?.panelOverrides?.[d.target] !== false &&
-      !panels?.some((p) => p.panelId === d.target && !p.active) &&
-      (!ports ||
-        ports.contributions.some(
-          (c) => c.id === d.target && c.pluginId === d.pluginId && c.renderer === 'plugin-ui',
-        )) &&
-      (!graph || launchScope(graph, d.pluginId, d.target)?.key === d.scope)
-    )
-  }
-  const kept = [...drafts].filter(([, d]) => valid(d))
-  useLayoutEffect(() => {
-    if (kept.length !== drafts.size) setDrafts(new Map(kept))
-  }, [drafts, ports, status, graph, panels, route])
-  const retained = kept.find(([key]) => key === current?.id)?.[1]
+  const { kept, losses, unavailable, update } = panelDrafts
+  const retained = current && kept.get(current.id)
   return (
     <>
-      {kept.map(([key, d]) => (
+      {[...kept].map(([key, d]) => (
         <span key={key} hidden data-route-dirty={!d.workspace} data-dirty="true" />
       ))}
-      {graph && current?.renderer === 'plugin-ui' && !checking && !host.stale && (
-        <main className={workspace ? 'workspace' : 'wrap'}>
-          {!workspace && <h1 className="heading">{current.label}</h1>}
-          <Boundary key={current.id}>
-            <PluginLaunch host={host} item={current}>
-              {(launch) => (
-                <Frame
-                  workspace={workspace}
-                  onImpact={onImpact}
-                  launch={launch}
-                  draft={retained?.value}
-                  onDraftStart={onDraftStart}
-                  onDraft={(value) => {
-                    const scope = launchScope(graph, current.pluginId, current.id)
-                    setDrafts((previous) => {
-                      const next = new Map(previous)
-                      if (value !== undefined && scope)
-                        next.set(current.id, {
-                          workspace,
-                          route,
-                          target: current.id,
-                          pluginId: current.pluginId,
-                          scope: scope.key,
-                          value,
-                        })
-                      else next.delete(current.id)
-                      return next
-                    })
-                  }}
-                  inspect={() => inspect(current.pluginId)}
-                  context={{
-                    focus: focus && { pluginId: focus.pluginId, nonce: focus.nonce },
-                    target: current.id,
-                    pluginId: current.pluginId,
-                    label: current.label,
-                    kind: 'panel',
-                    subjectId: graph.subjectId,
-                    revision: graph.revision,
-                    configRevision: status.config?.revision,
-                    hostInputs: graph.bindings
-                      .filter(
-                        (link) =>
-                          link.from.startsWith(graph.console.pluginId + '/') &&
-                          link.to.startsWith(current.pluginId + '/'),
-                      )
-                      .map((link) => link.to),
-                  }}
-                />
-              )}
-            </PluginLaunch>
-          </Boundary>
-        </main>
-      )}
+      {graph &&
+        current?.renderer === 'plugin-ui' &&
+        !unavailable(current.id) &&
+        !checking &&
+        !host.stale && (
+          <main className={workspace ? 'workspace' : 'wrap'}>
+            {!workspace && <h1 className="heading">{current.label}</h1>}
+            <Boundary key={current.id}>
+              <PluginLaunch host={host} item={current}>
+                {(launch) => (
+                  <Frame
+                    workspace={workspace}
+                    onImpact={onImpact}
+                    launch={launch}
+                    draft={retained?.value}
+                    onDraftStart={onDraftStart}
+                    onDraft={(value) => update(current, value)}
+                    inspect={() => inspect(current.pluginId)}
+                    context={{
+                      draftDiscarded:
+                        losses.get(current.id)?.digest === launch.ticket.digest || undefined,
+                      focus: focus && { pluginId: focus.pluginId, nonce: focus.nonce },
+                      target: current.id,
+                      pluginId: current.pluginId,
+                      label: current.label,
+                      kind: 'panel',
+                      subjectId: graph.subjectId,
+                      revision: graph.revision,
+                      configRevision: status.config?.revision,
+                      hostInputs: graph.bindings
+                        .filter(
+                          (link) =>
+                            link.from.startsWith(graph.console.pluginId + '/') &&
+                            link.to.startsWith(current.pluginId + '/'),
+                        )
+                        .map((link) => link.to),
+                    }}
+                  />
+                )}
+              </PluginLaunch>
+            </Boundary>
+          </main>
+        )}
     </>
   )
 }
