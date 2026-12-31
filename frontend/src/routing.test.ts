@@ -136,3 +136,72 @@ it.each([true, false])('shares successive runs only up to the next turn (outgoin
   expect(tips[1]).toEqual(tips[2])
   expect(b.points).not.toEqual(c.points)
 })
+
+// The first turn of the short write route shares x=854 with a later,
+// unrelated return from Reader. Extending that column used to hide the return.
+it.each([366.28, 367.62])(
+  'keeps both levels of the write trunk off the Reader return at host x=%s',
+  (host) => {
+    const nodes = [
+      [host, 32, 352, 284],
+      [0, 0, 320, 188],
+      [0, 260, 320, 140],
+      [496, 388, 320, 140],
+      [0, 468, 320, 284],
+      [496, 596, 320, 284],
+      [0, 832, 320, 348],
+    ].map(([x, y, width, height]) => ({ x, y, width, height }))
+    const terminal = (key: string, x: number, y: number) => ({ key, x, y })
+    const terminals = [
+      terminal('panels', host - 8, 136),
+      terminal('settings', host - 8, 184),
+      terminal('query', host + 360, 232),
+      terminal('command', host + 360, 280),
+      terminal('relay', 328, 104),
+      terminal('changed', -8, 152),
+      terminal('canvas', 328, 364),
+      terminal('status', 824, 492),
+      terminal('edit', 328, 572),
+      terminal('read', -8, 620),
+      terminal('write', -8, 668),
+      terminal('notes', 328, 716),
+      terminal('view', 824, 700),
+      terminal('readerRead', 488, 748),
+      terminal('readerWrite', 488, 796),
+      terminal('updates', 488, 844),
+      terminal('writerEdit', 328, 968),
+      terminal('writerRead', -8, 1016),
+      terminal('writerWrite', -8, 1064),
+      terminal('writer', 328, 1112),
+    ]
+    const bindings = [
+      ['edit', 'settings'],
+      ['canvas', 'panels'],
+      ['query', 'read'],
+      ['query', 'readerRead'],
+      ['query', 'writerRead'],
+      ['command', 'write'],
+      ['command', 'readerWrite'],
+      ['command', 'writerWrite'],
+      ['relay', 'panels'],
+      ['status', 'panels'],
+      ['notes', 'changed'],
+      ['notes', 'updates'],
+      ['view', 'settings'],
+      ['writerEdit', 'settings'],
+      ['writer', 'changed'],
+    ].map(([from, to]) => ({ from, to }))
+    const paths = routeWires(nodes, terminals, bindings)
+    const route = (from: string, to: string) => paths.get(linkId({ from, to }))!
+    const reader = route('view', 'settings')
+    const near = route('command', 'readerWrite').lead!
+    const far = route('command', 'writerWrite').lead!
+    expect(route('command', 'write').lead).toEqual(far)
+    expect(near[0]).toEqual(far[0])
+    expect(near[1].x).toEqual(far[1].x)
+    expect(reader.points[0].x).toEqual(reader.points[1].x)
+    expect(near[1].y).toBeLessThan(reader.points[1].y)
+    expect(far[1].y).toBeGreaterThan(reader.points[0].y)
+    expect(Math.abs(far[1].x - reader.points[0].x)).toBeGreaterThan(7.5)
+  },
+)

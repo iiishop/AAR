@@ -171,17 +171,58 @@ export function routeWires(boxes: Box[], terminals: Terminal[], links: Link[]) {
         const points = outgoing ? route.points : route.points.slice().reverse()
         return [{ route, hub, points }]
       })
-      if (group.length > 1) bundle(group, outgoing, boxes)
+      if (group.length < 2) continue
+      // Earlier bundles may already have changed both the trunk and its
+      // adjoining branches. Inspect current geometry, not just the grid.
+      const members = new Set(group.map((item) => item.route))
+      const occupied: Point[][] = []
+      for (const { l } of lanes) {
+        const route = paths.get(linkId(l))
+        if (!route || members.has(route)) continue
+        const { fork, join, lead, tail, points } = route
+        occupied.push([
+          ports.get(l.from)!,
+          ...(fork ? [fork] : []),
+          ...(lead ?? []),
+          ...points,
+          ...(tail ?? []).slice().reverse(),
+          ...(join ? [join] : []),
+          ports.get(l.to)!,
+        ])
+      }
+      bundle(group, outgoing, boxes, occupied)
     }
   }
   return paths
 }
 
 type Approach = { route: WireRoute; hub: Point; points: Point[] }
-function bundle(group: Approach[], outgoing: boolean, boxes: Box[]) {
+// A perpendicular crossing is fine. A parallel track within the 15-unit
+// interaction stroke could select a different binding along the shared run.
+function overlapsTrack(a: Point, b: Point, occupied: Point[][]) {
+  const axis = a.x === b.x ? 'x' : 'y'
+  if (a[axis] !== b[axis]) return false
+  const along = axis === 'x' ? 'y' : 'x'
+  const start = Math.min(a[along], b[along]),
+    end = Math.max(a[along], b[along])
+  return occupied.some((path) =>
+    path.some((p, i) => {
+      const q = path[i + 1]
+      return (
+        q &&
+        Math.abs(p[axis] - a[axis]) < 8 &&
+        Math.abs(q[axis] - a[axis]) < 8 &&
+        Math.max(p[along], q[along]) > start &&
+        Math.min(p[along], q[along]) < end
+      )
+    }),
+  )
+}
+function bundle(group: Approach[], outgoing: boolean, boxes: Box[], occupied: Point[][]) {
   const dir = outgoing ? 1 : -1
   const hub = group[0].hub
   const clear = (a: Point, b: Point) =>
+    !overlapsTrack(a, b, occupied) &&
     !boxes.some(
       (r) =>
         Math.max(a.x, b.x) >= r.x - 8 &&
@@ -223,27 +264,34 @@ function bundle(group: Approach[], outgoing: boolean, boxes: Box[]) {
       .filter((t) => sign * (t.y - hub.y) > 48 && t.points[t.i + 2])
       .sort((a, b) => sign * (a.y - b.y))
     if (runs.length < 2 || !runs.some((t) => dir * (t.points[t.i + 2].x - t.x) < 0)) continue
-    const x = dir * Math.min(...runs.map((t) => dir * t.x))
-    const corner = { x, y: hub.y }
     const last = runs.at(-1)!
-    if (
-      !clear(hub, corner) ||
-      !clear(corner, { x, y: last.y }) ||
-      runs.some(
-        (t, i) =>
-          Math.abs(x - t.points[t.i + 2].x) < 12 ||
-          (t.points[t.i + 2].x - x) * (t.points[t.i + 2].x - t.x) <= 0 ||
-          (i && Math.abs(t.y - runs[i - 1].y) < 12),
-      )
-    )
-      continue
-    const edits = runs.map((t) => {
-      const y = t === last ? runs.at(-2)!.y : t.y
-      const rest = t.points.slice(t.i + 2)
-      if (t === last) rest.unshift({ x, y: t.y })
-      return attachment(t, [corner, { x, y }], rest)
-    })
-    if (edits.every(Boolean)) edits.forEach((apply) => apply!())
+    // Try only columns the group already uses, nearest first. If all
+    // conflict, leave the original grid routes intact.
+    const columns = [...new Set(runs.map((t) => t.x))].sort((a, b) => dir * (a - b))
+    for (const x of columns) {
+      const corner = { x, y: hub.y }
+      if (!clear(hub, corner) || !clear(corner, { x, y: last.y })) continue
+      const edits = runs.map((t, i) => {
+        const y = t === last ? runs.at(-2)!.y : t.y
+        const rest = t.points.slice(t.i + 2)
+        const dx = rest[0].x - x
+        if (
+          Math.abs(dx) < 12 ||
+          dx * (rest[0].x - t.x) <= 0 ||
+          (i && Math.abs(t.y - runs[i - 1].y) < 12)
+        )
+          return
+        if (t === last) {
+          if (!clear({ x, y: t.y }, rest[0])) return
+          rest.unshift({ x, y: t.y })
+        }
+        return attachment(t, [corner, { x, y }], rest)
+      })
+      if (edits.every(Boolean)) {
+        edits.forEach((apply) => apply!())
+        break
+      }
+    }
   }
   // Forward routes leave the common horizontal track at different columns.
   const forward = turns
