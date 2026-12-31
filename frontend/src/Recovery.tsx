@@ -38,10 +38,12 @@ export function Recovery({
   host,
   open,
   title,
+  onDraftStart,
 }: {
   host: Host
   open: (id: string) => void
   title: string
+  onDraftStart: () => void
 }) {
   const { view, busy, stale, message, backup, run, publish } = host
   const state = useImport(host)
@@ -305,6 +307,7 @@ export function Recovery({
             {config && (
               <Credentials
                 key={status.subjectId}
+                onDraftStart={onDraftStart}
                 config={config}
                 locked={locked || !status.ready}
                 save={(credentials, accepted) => publish('config', { credentials }, accepted)}

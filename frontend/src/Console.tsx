@@ -1,5 +1,14 @@
 import { Info } from './Info'
-import { Component, lazy, Suspense, useLayoutEffect, useEffect, useState, type ReactNode } from 'react'
+import {
+  Component,
+  lazy,
+  Suspense,
+  useLayoutEffect,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { LogOut, ShieldCheck, Settings2, SlidersHorizontal } from 'lucide-react'
 import { Brand } from './Brand'
 import { Recovery } from './Recovery'
@@ -126,6 +135,8 @@ function Shell({ host }: { host: Host }) {
   const [impacted, setImpacted] = useState<string[]>([])
   const [lastPage, setLastPage] = useState<string>()
   const [hash, setHash] = useState(location.hash)
+  const [pinnedRoute, setPinnedRoute] = useState<string>()
+  const [editedPanel, setEditedPanel] = useState<string>()
   const [checking, setChecking] = useState(false)
   const [focus, setFocus] = useState<string>()
   const g = host.view?.graph
@@ -145,7 +156,28 @@ function Shell({ host }: { host: Host }) {
     )
   const canvas = items.find(isCanvas)
   const home = items.find((c) => isPanel(c) && c.id === navigation?.defaultPanel) ?? items.find(isPanel)
-  const route = hash || (home ? href(home.id) : '#recovery')
+  const defaultRoute = home ? href(home.id) : '#recovery'
+  const route = hash || pinnedRoute || defaultRoute
+  const previous = useRef(hash)
+  const routes = useRef({ route, defaultRoute })
+  useLayoutEffect(() => {
+    routes.current = { route, defaultRoute }
+  }, [route, defaultRoute])
+  // Once editing starts, only a deliberate navigation may change this landing.
+  function pinRoute() {
+    setEditedPanel(route)
+    if (!hash) setPinnedRoute(route)
+  }
+  function pinRecovery() {
+    // A panel deep link can temporarily be displaying recovery in safe mode.
+    // Editing there makes recovery the active view, even after plugins return.
+    if (!hash) setPinnedRoute('#recovery')
+    else if (hash !== '#recovery') {
+      previous.current = '#recovery'
+      history.replaceState(history.state, '', previous.current)
+      setHash(previous.current)
+    }
+  }
   const current =
     route === '#settings'
       ? items.find((c) => c.contract === setting)
@@ -157,6 +189,12 @@ function Shell({ host }: { host: Host }) {
     }
   }, [current?.id, route])
   const showCanvas = !!(current && isCanvas(current) && g)
+  const suspendedPanel =
+    editedPanel === route &&
+    route !== '#recovery' &&
+    host.view?.status.ready &&
+    !host.view.status.config?.safeMode &&
+    (!host.view?.ports || !g)
   const showHost =
     route === '#recovery' ||
     !host.view?.ports ||
@@ -166,19 +204,22 @@ function Shell({ host }: { host: Host }) {
   }
   useEffect(() => {
     let generation = 0
-    let previous = location.hash
     const change = async () => {
-      if (location.hash === previous) return
-      if (
-        document.querySelector('iframe[data-dirty=true], [data-panel-draft][data-dirty=true]') &&
-        !confirm('离开会丢弃面板中未保存的草稿，确定离开？')
-      ) {
-        history.replaceState(null, '', location.pathname + location.search + previous)
+      if (location.hash === previous.current) return
+      const target = location.hash || routes.current.defaultRoute
+      const same = target === routes.current.route
+      const dirty = !!document.querySelector('[data-route-dirty=true]')
+      if (!same && dirty && !confirm('离开会丢弃当前页面中未保存的草稿，确定离开？')) {
+        history.replaceState(null, '', location.pathname + location.search + previous.current)
         return
       }
-      previous = location.hash
+      previous.current = location.hash
+      setHash(previous.current)
+      // Back may normalize an explicit link to an empty hash while still editing.
+      setPinnedRoute(same && dirty && !previous.current ? target : undefined)
+      if (same) return
+      setEditedPanel(undefined)
       const ticket = ++generation
-      setHash(location.hash)
       setChecking(true)
       await host.refresh()
       if (ticket === generation) setChecking(false)
@@ -232,8 +273,15 @@ function Shell({ host }: { host: Host }) {
           </button>
         </div>
       )}
-      {showHost ? (
-        <Recovery title="宿主恢复" host={host} open={open} />
+      {suspendedPanel ? (
+        <main className="wrap">
+          <p role="status">正在核对面板状态…</p>
+          <button disabled={host.busy} onClick={() => host.run()}>
+            刷新状态
+          </button>
+        </main>
+      ) : showHost ? (
+        <Recovery title="宿主恢复" host={host} open={open} onDraftStart={pinRecovery} />
       ) : !current && route === '#settings' ? (
         <main className="wrap settingsHome">
           <h1 className="heading">设置</h1>
@@ -261,7 +309,8 @@ function Shell({ host }: { host: Host }) {
       ) : null}
       {host.view && (
         <Workspace
-          hash={hash}
+          route={route}
+          onDraftStart={pinRoute}
           setImpacted={setImpacted}
           graph={g}
           items={items}
@@ -281,7 +330,8 @@ function Shell({ host }: { host: Host }) {
   )
 }
 function Workspace({
-  hash,
+  route,
+  onDraftStart,
   setImpacted,
   host,
   graph,
@@ -293,7 +343,8 @@ function Workspace({
   inspect,
 }: {
   host: Host
-  hash: string
+  route: string
+  onDraftStart: () => void
   setImpacted: (ids: string[]) => void
   graph?: Graph | null
   items: Contribution[]
@@ -374,7 +425,14 @@ function Workspace({
           </Suspense>
         </Boundary>
       )}
-      <PluginPanel key={hash} host={host} current={current} checking={checking} inspect={inspect} />
+      <PluginPanel
+        key={route}
+        onDraftStart={onDraftStart}
+        host={host}
+        current={current}
+        checking={checking}
+        inspect={inspect}
+      />
       {[...drafts.keys()].map((id) => (
         <span hidden data-dirty key={id} />
       ))}
@@ -418,12 +476,14 @@ function Workspace({
 // Keep only the current route's opaque draft. Missing authorities suspend the
 // frame; affirmative changes must evict the draft even during a partial read.
 function PluginPanel({
+  onDraftStart,
   host,
   current,
   checking,
   inspect,
 }: {
   host: Host
+  onDraftStart: () => void
   current?: Contribution
   checking: boolean
   inspect: (id: string) => void
@@ -452,7 +512,7 @@ function PluginPanel({
   if (!retained && current?.renderer !== 'plugin-ui') return null
   return (
     <>
-      {retained && <span hidden data-panel-draft data-dirty="true" />}
+      {retained && <span hidden data-route-dirty="true" data-dirty="true" />}
       {graph && current?.renderer === 'plugin-ui' && !checking && !host.stale && (
         <main className="wrap">
           <h1 className="heading">{current.label}</h1>
@@ -462,6 +522,7 @@ function PluginPanel({
                 <Frame
                   launch={launch}
                   draft={retained?.value}
+                  onDraftStart={onDraftStart}
                   onDraft={(value) => {
                     const scope = launchScope(graph, current.pluginId, current.id)
                     setDraft(

@@ -14,10 +14,12 @@ function toRows(config: Config) {
 export function Credentials({
   config,
   locked,
+  onDraftStart,
   save,
 }: {
   config: Config
   locked: boolean
+  onDraftStart: () => void
   save: (credentials: Credential[], accepted: () => void) => void
 }) {
   const [draft, setDraft] = useState<Draft>()
@@ -28,11 +30,12 @@ export function Credentials({
     new Set(rows.map((row) => row.value.key)).size !== rows.length
 
   function edit(next: Row[]) {
+    if (!draft) onDraftStart()
     setDraft({ revision: draft?.revision ?? config.revision, rows: next })
   }
 
   return (
-    <section id="credentials" data-dirty={!!draft}>
+    <section id="credentials" data-dirty={!!draft} data-route-dirty={!!draft}>
       <div className="line">
         <h2>
           <KeyRound />
