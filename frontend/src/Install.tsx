@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { FolderOpen, UploadCloud } from 'lucide-react'
+import { permissions } from './capabilities'
 import { Preview } from './Preview'
 import { directory, upload } from './folders'
 import { reason, type Package, type Upload } from './graph'
@@ -119,11 +120,13 @@ export function Installer({
   const [actions, setActions] = useState<HTMLDivElement | null>(null)
   const dialog = useRef<HTMLDialogElement>(null)
   const { item, manual } = state
-  const [mode, setMode] = useState(
-    item && 'installed' in item && item.installed && item.digest === item.installedDigest
-      ? 'activate'
-      : 'install',
-  )
+  const installed = item && 'installed' in item && item.installed
+  const same = installed && item.digest === item.installedDigest
+  const [mode, setMode] = useState(same ? 'activate' : 'install')
+  function choose(next: string) {
+    setMode(next)
+    setGrants([])
+  }
   const [grants, setGrants] = useState<string[]>([])
   const [cleanup, setCleanup] = useState('')
   const cleaning = useRef(false)
@@ -161,9 +164,13 @@ export function Installer({
   }, [])
   const m = item?.manifest
   const authorized = mode !== 'install'
+  const groups = m ? permissions(m) : []
+  const prior = installed ? item.grants : []
+  const replacing = authorized && prior.length > 0
   const blocked = !!m && mode === 'activate' && m.permissions.length > 0 && !grants.length
   return (
     <dialog
+      aria-label={m?.name ?? '手动放入目录'}
       className="installer"
       ref={dialog}
       data-dirty={!!stageId}
@@ -203,92 +210,119 @@ export function Installer({
           item &&
           m && (
             <>
-              <div className="stack">
-                <h2>
-                  {m.name} · {m.version}
-                </h2>
-                <code>{m.pluginId}</code>
-                <div className="warn">来源由作者声明，请自行核对来源和摘要后再授权</div>
-                <dl>
-                  <dt>声明来源</dt>
-                  <dd>{m.source}</dd>
-                  <dt>目标位置</dt>
-                  <dd>
-                    <details>
-                      <summary>{'targetPath' in item ? m.pluginId : item.relativePath}</summary>
+              <div className="packageReview">
+                <div>
+                  <h2>
+                    {m.name} <span>{m.version}</span>
+                  </h2>
+                  <p>来源 · {m.source}（作者声明，未验证）</p>
+                </div>
+                <details className="packageInfo">
+                  <summary>安装详情</summary>
+                  <dl>
+                    <dt>插件 ID</dt>
+                    <dd>{m.pluginId}</dd>
+                    <dt>目标位置</dt>
+                    <dd>
                       {'targetPath' in item
                         ? item.targetPath
                         : host.view!.status.pluginsPath + '/' + item.relativePath}
-                    </details>
-                  </dd>
-                  <dt>SHA-256</dt>
-                  <dd>
-                    <Copy value={item.digest} />
-                  </dd>
-                  <dt>运行方式</dt>
-                  <dd>
-                    {m.runtime} ·{' '}
-                    {m.runtime === 'declarative'
-                      ? '授权启用并接通后立即生效'
-                      : '进程内代码，仅授权可信包。需重启宿主并重新登录，停用后代码驻留到进程退出。'}
-                  </dd>
-                </dl>
-                {!item.conflict && (
-                  <div className="actions">
-                    {Object.entries({
-                      install: '仅安装',
-                      activate: '安装并授权启用',
-                      ...('installed' in item && item.installed ? { trust: '替换授权' } : {}),
-                    }).map(([key, label]) => (
-                      <label key={key}>
-                        <input
-                          type="radio"
-                          name="mode"
-                          disabled={host.busy}
-                          checked={key === mode}
-                          onChange={() => {
-                            setMode(key)
-                            setGrants([])
-                          }}
-                        />
-                        {label}
-                      </label>
+                    </dd>
+                    <dt>SHA-256</dt>
+                    <dd>
+                      <Copy value={item.digest} />
+                    </dd>
+                    <dt>运行方式</dt>
+                    <dd>{m.runtime}</dd>
+                    {groups.map(({ key, label, contracts }) => (
+                      <div className="grantInfo" key={key}>
+                        <dt>{key}</dt>
+                        <dd>
+                          {label}
+                          <br />
+                          {contracts.join('、')}
+                        </dd>
+                      </div>
                     ))}
-                  </div>
-                )}
-                <b>声明权限 · {m.permissions.length}</b>
-                {'grants' in item && (
-                  <small>当前授权 {item.grants.join('、') || '无'}，授权操作将替换整个集合。</small>
-                )}
-                {m.permissions.map((k) => (
-                  <label key={k}>
-                    <input
-                      type="checkbox"
-                      disabled={!authorized || host.busy}
-                      checked={grants.includes(k)}
-                      onChange={(e) =>
-                        setGrants(e.target.checked ? [...grants, k] : grants.filter((x) => x !== k))
-                      }
-                    />
-                    {k} ·{' '}
-                    {[
-                      ...new Set(
-                        m.parts.flatMap((p) =>
-                          p.ports.filter((x) => x.permission === k).map((x) => x.contract),
-                        ),
-                      ),
-                    ].join('、')}
-                  </label>
-                ))}
-                {authorized && grants.length < m.permissions.length && (
-                  <small>未授权的端口不能连接。请勾选所需权限。</small>
+                    {prior.length > 0 && (
+                      <>
+                        <dt>当前授权</dt>
+                        <dd>{prior.join('、')}</dd>
+                      </>
+                    )}
+                  </dl>
+                </details>
+                {!item.conflict && (
+                  <>
+                    {installed && !same && (
+                      <aside>
+                        将替换已安装版本 {item.installedVersion}。文件摘要已变更，请重新核对来源和权限。
+                      </aside>
+                    )}
+                    {m.runtime !== 'declarative' && (
+                      <aside>
+                        仅授权可信来源。启用后需重启宿主并重新登录。代码在宿主进程内运行，停用后仍驻留至进程退出。
+                      </aside>
+                    )}
+                    {same ? (
+                      <div className="actions">
+                        {Object.entries({ activate: '授权并启用', trust: '仅调整授权' }).map(
+                          ([key, label]) => (
+                            <label key={key}>
+                              <input
+                                type="radio"
+                                name="mode"
+                                checked={mode === key}
+                                disabled={host.busy}
+                                onChange={() => choose(key)}
+                              />
+                              {label}
+                            </label>
+                          ),
+                        )}
+                      </div>
+                    ) : (
+                      <label className="enableChoice">
+                        <input
+                          type="checkbox"
+                          checked={authorized}
+                          disabled={host.busy}
+                          onChange={(e) => choose(e.target.checked ? 'activate' : 'install')}
+                        />
+                        安装后启用
+                      </label>
+                    )}
+                    {authorized && groups.length > 0 && (
+                      <div className="grantList">
+                        {groups.map(({ key, label, combined }) => (
+                          <label key={key}>
+                            <input
+                              type="checkbox"
+                              disabled={host.busy}
+                              checked={grants.includes(key)}
+                              onChange={(e) =>
+                                setGrants(
+                                  e.target.checked ? [...grants, key] : grants.filter((x) => x !== key),
+                                )
+                              }
+                            />
+                            <span>
+                              <b>{combined ? '一并允许' : '允许'}</b> {label}
+                              {prior.includes(key) ? '（已授权）' : installed ? '（新增）' : ''}
+                            </span>
+                          </label>
+                        ))}
+                        {replacing && <aside>将替换现有授权，未勾选的权限会被撤回。</aside>}
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
               {cleanup || item.conflict || !base || !graph ? (
                 <>
                   <aside role="alert">
                     {cleanup ||
-                      (item.conflict ? '已有同一 ID 或目标目录，原包未改动' : '插件服务不可用')}
+                      (item.conflict ? '插件标识或目标目录已存在，无法覆盖原包' : '插件服务不可用')}
                   </aside>
                   <footer className="actions">
                     <button onClick={() => close()}>{cleanup ? '重试清理' : '取消'}</button>
@@ -305,10 +339,14 @@ export function Installer({
                     base,
                     title:
                       mode === 'activate'
-                        ? '确认安装并授权启用'
+                        ? same
+                          ? '授权并启用'
+                          : '安装并启用'
                         : mode === 'trust'
-                          ? '确认替换授权'
-                          : '确认安装',
+                          ? grants.length
+                            ? '替换授权'
+                            : '清空授权'
+                          : '仅安装',
                     actions: [
                       {
                         kind: mode,

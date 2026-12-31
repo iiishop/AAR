@@ -903,3 +903,71 @@ main.wrap > :is(section:has(> h2):not(:has(button)), .overview) {
     transform: scale(1.1);
   }
 }
+
+.packageReview,
+.grantList {
+  display: grid;
+  gap: 16px;
+}
+.packageReview h2 span {
+  color: var(--muted);
+  font:
+    400 16px/1.65 'Inter Variable',
+    sans-serif;
+  margin-left: 8px;
+}
+.packageReview p {
+  margin: 8px 0 0;
+}
+.packageReview label {
+  display: flex;
+  align-items: baseline;
+  cursor: pointer;
+}
+.packageReview label input {
+  flex: none;
+  align-self: flex-start;
+  margin-top: 3px;
+}
+.enableChoice {
+  font-size: 16px;
+  font-weight: 500;
+}
+.grantList {
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--mist);
+}
+.grantInfo {
+  display: contents;
+}
+.installer .reviewBody {
+  padding-bottom: 8px;
+}
+.installer .preview,
+.installer .preview > .stack {
+  padding: 0;
+  margin: 0;
+}
+.installer .preview:not(:empty) > :not(:empty) {
+  margin-top: 16px;
+}
+.lostLinks > summary {
+  color: #9d335e;
+  font-weight: 600;
+}
+.preview details details {
+  margin-top: 8px;
+}
+/* Grow downward so a preflight response cannot move the permission controls. */
+.installer[open]:has(.packageReview) {
+  margin: 18vh auto 0;
+  max-height: 78vh;
+}
+.installer[open]:has(.packageReview > aside, .packageInfo[open]) {
+  margin-top: 6vh;
+  max-height: 90vh;
+}
+.packageReview aside {
+  margin: 0;
+}

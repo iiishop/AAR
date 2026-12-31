@@ -1,7 +1,18 @@
 import { createPortal } from 'react-dom'
 import { useEffect, useRef, useState } from 'react'
 import { Rejection } from './api'
-import { edit, linkId, live, owner, reason, type Graph, type Action } from './graph'
+import { permissions, purpose } from './capabilities'
+import {
+  endpoints,
+  type Link,
+  edit,
+  linkId,
+  live,
+  owner,
+  reason,
+  type Graph,
+  type Action,
+} from './graph'
 import type { Host } from './useHost'
 export type Plan = { title: string; actions: Action[]; base: Graph }
 function pages(graph: Graph, host: Host) {
@@ -22,7 +33,63 @@ function pages(graph: Graph, host: Host) {
   }
   return result
 }
-function Impact({ before, after, host }: { before: Graph; after: Graph; host: Host }) {
+function packageName(graph: Graph, key: string) {
+  const id = owner(key)
+  if (id === graph.console.pluginId) return '管理台'
+  return graph.packages.find((p) => p.manifest.pluginId === id)?.manifest.name ?? '缺失的插件'
+}
+function Connections({
+  graph,
+  links,
+  removed = false,
+}: {
+  graph: Graph
+  links: Link[]
+  removed?: boolean
+}) {
+  if (!links.length) return null
+  const ports = endpoints(graph)
+  return (
+    <details
+      className={removed ? 'lostLinks' : ''}
+      onToggle={(e) => {
+        if (e.currentTarget.open) e.currentTarget.scrollIntoView?.({ block: 'nearest' })
+      }}
+    >
+      <summary>
+        {removed ? '断开' : '新增'} {links.length} 个连接
+      </summary>
+      {links.map((l) => {
+        const port = ports.get(owner(l.from) === graph.console.pluginId ? l.to : l.from)
+        return (
+          <div key={linkId(l)}>
+            {packageName(graph, l.from)} → {packageName(graph, l.to)}
+            {port && ' · ' + purpose(port)}
+          </div>
+        )
+      })}
+      <details>
+        <summary>端口路径</summary>
+        {links.map((l) => (
+          <div key={linkId(l)}>
+            <code>{linkId(l)}</code>
+          </div>
+        ))}
+      </details>
+    </details>
+  )
+}
+function Impact({
+  before,
+  after,
+  host,
+  installing,
+}: {
+  before: Graph
+  after: Graph
+  host: Host
+  installing?: string
+}) {
   const old = pages(before, host),
     next = pages(after, host)
   const removed = [...old].filter(([k]) => !next.has(k))
@@ -32,10 +99,15 @@ function Impact({ before, after, host }: { before: Graph; after: Graph; host: Ho
       !before.gaps.some((y) => y.port === x.port && y.missing === x.missing && y.reason === x.reason),
   )
   const resolved = before.gaps.filter((x) => !after.gaps.some((y) => y.port === x.port))
-  const a = before.bindings.map(linkId),
-    b = after.bindings.map(linkId)
-  const added = b.filter((k) => !a.includes(k)),
-    lost = a.filter((k) => !b.includes(k))
+  const a = new Set(before.bindings.map(linkId)),
+    b = new Set(after.bindings.map(linkId))
+  const added = after.bindings.filter((l) => !a.has(linkId(l)))
+  const lost = before.bindings.filter((l) => !b.has(linkId(l)))
+  const ports = endpoints(after)
+  function gapLabel(key: string) {
+    const port = ports.get(key)
+    return packageName(after, key) + (port ? ' · ' + purpose(port) : '')
+  }
   return (
     <div className="stack">
       {host.view?.ports?.contributions.some(
@@ -53,17 +125,22 @@ function Impact({ before, after, host }: { before: Graph; after: Graph; host: Ho
       ))}
       {newGaps.map((g) => (
         <div className="warn" key={g.port}>
-          {g.port} 缺 {g.missing} · {reason(g.reason)}
+          {gapLabel(g.port)} 缺 {g.missing} · {reason(g.reason)}
         </div>
       ))}
       {resolved.map((g) => (
         <div className="ok" key={g.port}>
-          补齐 {g.port}
+          补齐 {gapLabel(g.port)}
         </div>
       ))}
       {after.packages
         .filter(
           (p) =>
+            !(
+              p.pendingRestart &&
+              p.manifest.pluginId === installing &&
+              p.manifest.runtime !== 'declarative'
+            ) &&
             (p.pendingRestart || (p.enabled && !p.effective)) &&
             !before.packages.some(
               (b) =>
@@ -74,31 +151,13 @@ function Impact({ before, after, host }: { before: Graph; after: Graph; host: Ho
             ),
         )
         .map((p) => (
-          <small key={p.relativePath}>
-            {p.manifest.name} · {p.pendingRestart ? '待重启' : p.fault || '未生效，请核对授权和连接'}
-          </small>
+          <aside key={p.relativePath}>
+            {p.manifest.name} ·{' '}
+            {p.pendingRestart ? '重启宿主并重新登录后生效' : p.fault || '未生效，请核对授权和连接'}
+          </aside>
         ))}
-      {!!(added.length + lost.length) && (
-        <details
-          onToggle={(e) => {
-            if (e.currentTarget.open) e.currentTarget.scrollIntoView?.({ block: 'nearest' })
-          }}
-        >
-          <summary>
-            连接 {added.length > 0 && '+' + added.length} {lost.length > 0 && '−' + lost.length}
-          </summary>
-          {added.map((k) => (
-            <div className="ok" key={k}>
-              ＋ {k}
-            </div>
-          ))}
-          {lost.map((k) => (
-            <div className="error" key={k}>
-              − {k}
-            </div>
-          ))}
-        </details>
-      )}
+      <Connections graph={before} links={lost} removed />
+      <Connections graph={after} links={added} />
     </div>
   )
 }
@@ -204,7 +263,7 @@ export function Preview({
           disabled={invalid || saving || host.busy || !result}
           onClick={commit}
         >
-          {title}
+          {saving ? '正在提交…' : title}
         </button>
       )}
     </footer>
@@ -212,13 +271,10 @@ export function Preview({
   return (
     <>
       <div className="preview stack" role="status">
-        <h2>影响预览 · {saving ? '正在提交' : unknown ? '结果待核对' : '尚未提交'}</h2>
         {actions.map((a, i) => {
-          const label = (k: string) =>
-            base.packages.find((p) => p.manifest.pluginId === owner(k))?.manifest.name ??
-            (owner(k) === base.console.pluginId ? '管理台' : owner(k))
+          const label = (k: string) => packageName(base, k)
           return a.from && a.to ? (
-            <div key={i} className="route" title={a.from + ' → ' + a.to}>
+            <div key={i} className="route">
               {a.kind === 'connect' ? '连接' : '断开'} · {label(a.from)} → {label(a.to)}
             </div>
           ) : !a.digest ? (
@@ -227,20 +283,6 @@ export function Preview({
             </b>
           ) : null
         })}
-        {result &&
-          !invalid &&
-          actions
-            .filter((a) => a.digest)
-            .map((action) => {
-              const pkg = result.graph.packages.find((p) => p.manifest.pluginId === action.pluginId)
-              if (!pkg) return null
-              return (
-                <div key={pkg.digest} className="route">
-                  确认后 · {pkg.installed ? '安装' : '未安装'} · {pkg.enabled ? '启用' : '停用'} · 授权{' '}
-                  {pkg.grants.join('、') || '无'}
-                </div>
-              )
-            })}
         {actions.some((a) => a.kind === 'revoke') && (
           <aside>将停用插件并撤回全部授权，保留私有数据。</aside>
         )}
@@ -254,7 +296,13 @@ export function Preview({
             {current.packages
               .filter((p) => actions.some((a) => a.pluginId === p.manifest.pluginId))
               .map((p) => (
-                <p key={p.relativePath}>当前授权 {p.grants.join('、') || '无'}</p>
+                <p key={p.relativePath}>
+                  当前授权{' '}
+                  {permissions(p.manifest)
+                    .filter((x) => p.grants.includes(x.key))
+                    .map((x) => x.label)
+                    .join('、') || '无'}
+                </p>
               ))}
           </aside>
         )}
@@ -264,7 +312,14 @@ export function Preview({
           </div>
         )}
         {!invalid && !error && !result && '正在预检…'}
-        {result && !changed && !invalid && <Impact before={base} after={result.graph} host={host} />}
+        {result && !changed && !invalid && (
+          <Impact
+            before={base}
+            after={result.graph}
+            host={host}
+            installing={actions.find((a) => a.digest)?.pluginId}
+          />
+        )}
       </div>
       {footerTarget ? createPortal(footer, footerTarget) : footer}
     </>

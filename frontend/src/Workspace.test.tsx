@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { it, expect, vi, afterEach } from 'vitest'
+import { it, expect, vi, afterEach, onTestFinished } from 'vitest'
 import { render, screen, cleanup, act, fireEvent, renderHook, waitFor } from '@testing-library/react'
 import { useLayout, positions } from './Layout'
 import { Preview } from './Preview'
 import { directory, upload } from './folders'
-import { useImport } from './Install'
+import { Installer, useImport } from './Install'
 import { type Graph, type Layout, type Package, mismatch, endpoints } from './graph'
 import type { Host } from './useHost'
 import { Rejection } from './api'
@@ -169,4 +169,94 @@ it('uses port declarations, capacity and graph policy to decide valid manual rep
     mismatch({ ...graph, compatibility: [{ from, to, reason: 'version' }] }, ports, to, from, old),
   ).toContain('版本不符')
   expect(mismatch(graph, ports, from, from)).toContain('方向相同')
+})
+
+function openInstaller(call: ReturnType<typeof vi.fn>, split = false) {
+  // jsdom has no native modal lifecycle. Browser tests cover focus and Escape.
+  const { showModal, close } = HTMLDialogElement.prototype
+  onTestFinished(() => void Object.assign(HTMLDialogElement.prototype, { showModal, close }))
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true
+  }
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false
+  }
+  const view = host(call)
+  const { result } = renderHook(() => useImport(view))
+  const item = {
+    digest: 'test-digest',
+    targetPath: '/plugins/notes',
+    stageId: 'test',
+    conflict: false,
+    manifest: {
+      pluginId: 'notes',
+      name: '笔记',
+      source: '示例',
+      version: '1',
+      runtime: 'declarative',
+      permissions: split ? ['read', 'write'] : ['use'],
+      parts: [
+        {
+          id: 'main',
+          optional: false,
+          ports: ['Query', 'Command'].map((kind, index) => ({
+            contract: 'Host.Management.' + kind,
+            interaction: kind.toLowerCase(),
+            direction: 'input' as const,
+            id: kind,
+            permission: split ? (index ? 'write' : 'read') : 'use',
+            version: '1',
+            scope: 'local',
+            min: 0,
+            max: null,
+            autoConnect: true,
+          })),
+        },
+      ],
+    },
+  }
+  act(() => result.current.setItem(item))
+  render(<Installer state={result.current} host={view} done={vi.fn()} locate={vi.fn()} />)
+}
+it('keeps install-only free of grants and discards consent when switching back', async () => {
+  const call = vi.fn().mockResolvedValue(g)
+  openInstaller(call)
+  const toggle = screen.getByLabelText('安装后启用')
+  expect(screen.getAllByRole('checkbox')).toHaveLength(1)
+  expect(screen.getByText('安装详情').closest('details')?.open).toBe(false)
+  fireEvent.click(toggle)
+  expect((screen.getByText('安装并启用') as HTMLButtonElement).disabled).toBe(true)
+  expect(screen.getAllByRole('checkbox')).toHaveLength(2)
+  fireEvent.click(screen.getByRole('checkbox', { name: /一并允许.*读写/ }))
+  await waitFor(() => expect(call.mock.calls.at(-1)?.[2].actions[0].grants).toEqual(['use']))
+  fireEvent.click(toggle)
+  const submit = screen.getByText('仅安装') as HTMLButtonElement
+  await waitFor(() => expect(submit.disabled).toBe(false))
+  fireEvent.click(submit)
+  await waitFor(() => expect(call.mock.calls.at(-1)?.[0]).toBe('plugins/commit'))
+  const action = call.mock.calls.at(-1)![2].actions[0]
+  expect(action.kind).toBe('install')
+  expect(action.grants).toBeUndefined()
+})
+it('keeps read and write independently selectable only when the manifest separates them', async () => {
+  const call = vi.fn().mockResolvedValue(g)
+  openInstaller(call, true)
+  fireEvent.click(screen.getByLabelText('安装后启用'))
+  fireEvent.click(screen.getByRole('checkbox', { name: /读取此插件/ }))
+  expect((screen.getByRole('checkbox', { name: /保存此插件/ }) as HTMLInputElement).checked).toBe(false)
+  const submit = screen.getByText('安装并启用') as HTMLButtonElement
+  await waitFor(() => expect(submit.disabled).toBe(false))
+  fireEvent.click(submit)
+  await waitFor(() => expect(call.mock.calls.at(-1)?.[0]).toBe('plugins/commit'))
+  expect(call.mock.calls.at(-1)![2].actions[0].grants).toEqual(['read'])
+})
+
+it('keeps install blocked after a rejected check until a fresh preflight succeeds', async () => {
+  const call = vi.fn().mockRejectedValueOnce(new Rejection(409, 'conflict')).mockResolvedValue(g)
+  openInstaller(call)
+  const retry = await screen.findByText('按最新装配重新预检')
+  expect(screen.queryByText('仅安装')).toBeNull()
+  fireEvent.click(retry)
+  await waitFor(() => expect((screen.getByText('仅安装') as HTMLButtonElement).disabled).toBe(false))
+  expect(call.mock.calls.map((c) => c[0])).toEqual(['plugins/preflight', 'plugins/preflight'])
 })

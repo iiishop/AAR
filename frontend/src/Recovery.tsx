@@ -118,11 +118,14 @@ export function Recovery({
                               </strong>
                             )}
                           </div>
-                          <code>{panel.panelId}</code>
+                          <details>
+                            <summary>面板标识</summary>
+                            <code>{panel.panelId}</code>
+                          </details>
                           {!panel.active && panel.reason && (
                             <p>
-                              {reason(panel.reason)} ·{' '}
-                              {verify ? '请核对摘要与权限' : '将启用所需插件、部件并恢复面板连接。'}
+                              {reason(panel.reason)}
+                              {!verify && panel.reason !== 'conflict' && ' · 将启用所需部件并恢复连接'}
                             </p>
                           )}
                           {panel.reason === 'conflict' &&
