@@ -245,8 +245,10 @@ internal sealed class AssemblyGraph
 
     readonly StartupDependencies startup;
 
+    public IEnumerable<string> PartOrder() => startup.Order(Active);
+
     public IEnumerable<string> StartupOrder() =>
-        startup.Order(Active).Select(owner => owner.Split('/')[0]).Distinct();
+        PartOrder().Select(owner => owner.Split('/')[0]).Distinct();
 
     public object Snapshot(Guid subjectId) => new
     {

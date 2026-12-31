@@ -17,6 +17,7 @@ builder.Services.AddSingleton<AdminSessions>();
 builder.Services.AddSingleton<HostStore>();
 builder.Services.AddSingleton<Management>();
 builder.Services.AddSingleton<PluginHost>();
+builder.Services.AddHostedService<PluginLifecycleHostedService>();
 builder.Services.AddHostedService<PluginWatcher>();
 builder.Services.AddSingleton<IPluginCatalogProvider>(sp => sp.GetRequiredService<PluginHost>());
 builder.Services.AddSingleton<IHostPortDispatcher>(sp => sp.GetRequiredService<PluginHost>());

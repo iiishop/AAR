@@ -68,7 +68,14 @@ internal sealed partial class Management(HostPaths paths, HostStore store, IPlug
     {
         lock (gate)
         {
-            if (rescan) Scan(new(null, store.RequireHealthy(), null));
+            if (rescan)
+            {
+                var current = store.Read();
+                // The plugin host must observe disk changes and invalidate stale routes
+                // even when the host database cannot be opened.
+                if (current.Error == null || provider is PluginHost) Scan(current);
+                if (current.Error != null) throw new HostError(503, current.Error);
+            }
             var state = store.Read();
             List<Diagnostic> diagnostics = [.. catalog.Diagnostics];
             if (provider is PluginHost { Distribution.Invalid: true })
@@ -153,7 +160,8 @@ internal sealed partial class Management(HostPaths paths, HostStore store, IPlug
 
     public async Task<IResult> Dispatch(bool command, PortRequest request, CancellationToken cancellation)
     {
-        if (store.RequireHealthy().SafeMode) throw new HostError(503, "safe_mode");
+        // PluginHost checks storage and safe mode inside its guarded assembly read.
+        if (dispatcher is not PluginHost && store.RequireHealthy().SafeMode) throw new HostError(503, "safe_mode");
         var result = await dispatcher.DispatchAsync(command ? Command : Query, request, cancellation);
         return Results.Json(result.Body, statusCode: result.Status);
     }
@@ -163,7 +171,7 @@ internal sealed partial class Management(HostPaths paths, HostStore store, IPlug
         if (!confirm) throw new HostError(400, "confirmation_required");
         lock (gate)
         {
-            var backupPath = store.Rebuild();
+            var backupPath = provider is PluginHost plugins ? plugins.Rebuild() : store.Rebuild();
             Scan(store.Read());
             return new { backupPath, status = Status() };
         }

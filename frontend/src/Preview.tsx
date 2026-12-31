@@ -367,7 +367,15 @@ export function Preview({
               !footerTarget && (
                 <b key={i} className="actions">
                   <Puzzle />
-                  {packageName(base, a.pluginId!)} {a.part}
+                  {base.absent.some((record) => record.pluginId === a.pluginId) ? (
+                    <>
+                      文件缺失
+                      <code><bdi>{a.pluginId}</bdi></code>
+                    </>
+                  ) : (
+                    packageName(base, a.pluginId!)
+                  )}{' '}
+                  {a.part}
                 </b>
               ),
         )}

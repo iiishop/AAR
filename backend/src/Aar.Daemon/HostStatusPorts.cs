@@ -42,7 +42,8 @@ internal sealed partial class Management
     {
         lock (gate)
         {
-            var config = store.Publish("mode", mode, current => current with { SafeMode = mode.Enabled });
+            var config = provider is PluginHost plugins ? plugins.SetMode(mode)
+                : store.Publish("mode", mode, current => current with { SafeMode = mode.Enabled });
             Scan(store.Read());
             return config;
         }
@@ -53,10 +54,10 @@ internal sealed partial class Management
         lock (gate) return store.Publish("restore", change, current => current);
     }
 
-    public IResult CallUi(UiCallRequest body, HttpContext context, PluginHost plugins)
+    public async Task<IResult> CallUi(UiCallRequest body, HttpContext context, PluginHost plugins)
     {
         if (body.Contract is not ("Host.Status.Query" or "Host.Status.Command"))
-            return plugins.CallUi(body, context);
+            return await plugins.CallUi(body, context);
         lock (gate)
         lock (plugins.StatusGate)
         {

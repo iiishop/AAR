@@ -55,8 +55,8 @@ type Change = {
   | { operation: 'restore-last-good'; payload: { confirm: true } }
 )
 export type StatusCall = StatusQuery | Rescan | Change
-export type Query = { contract?: 'Host.Management.Query'; operation: 'get'; targetPort?: string }
-export type Command = {
+export type SettingsQuery = { contract?: 'Host.Management.Query'; operation: 'get'; targetPort?: string }
+export type SettingsCommand = {
   contract?: 'Host.Management.Command'
   operation: 'save'
   targetPort?: string
@@ -66,6 +66,11 @@ export type Command = {
   expectedSettingsRevision: number
   changeId: string
 }
+type PortRequest = { targetPort: string; operation: string; payload?: unknown }
+export type Query = SettingsQuery | (PortRequest & { contract?: 'Host.Management.Query' })
+export type Command =
+  | SettingsCommand
+  | (PortRequest & Partial<Omit<SettingsCommand, 'operation' | 'targetPort' | 'payload'>>)
 export type Choice = 'mine' | 'remote'
 export type UiEvent =
   | { type: 'settings-state'; state: SettingsHostState }
@@ -78,8 +83,8 @@ export interface AarPluginUiHost {
     query(params: StatusQuery): Promise<StatusSnapshot>
     command(params: Rescan): Promise<Status>
     command(params: Change): Promise<Config>
-    query(params: Query): Promise<SettingsResult>
-    command(params: Command): Promise<{ status: 'saved'; settingsRevision: number }>
+    query<T = SettingsResult>(params: Query): Promise<T>
+    command<T = { status: 'saved'; settingsRevision: number }>(params: Command): Promise<T>
   }
   settings: {
     readonly state?: SettingsHostState

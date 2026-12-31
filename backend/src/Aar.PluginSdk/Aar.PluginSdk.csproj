@@ -1,5 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <Version>0.2.0</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <PackageId>Aar.PluginSdk</PackageId>
+    <Description>AAR plugin interfaces for lifecycle, ports, events and state.</Description>
+    <IsPackable>true</IsPackable>
+    <Deterministic>true</Deterministic>
+    <DeterministicTimestamp>2000-01-01T00:00:00Z</DeterministicTimestamp>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

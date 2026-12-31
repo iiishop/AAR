@@ -488,7 +488,7 @@ public partial class PluginTests : IDisposable
 
 public sealed class SyntheticPlugin : IPlugin, IEventSubscriber
 {
-    public IPluginPart Create(string partId) => this;
+    public IPluginPart Create(string partId) => partId == "probe" ? new RuntimeProbe() : this;
     public void Receive(string input, PluginEvent message, IPluginStateStore state, IEventPublisher events)
     {
         if (input == "fail") throw new InvalidOperationException();

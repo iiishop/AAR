@@ -4,7 +4,14 @@ import { Installer, useImport } from '../Install'
 import { Rejection } from '../api'
 import type { Contribution } from '../graph'
 import type { Host } from '../useHost'
-import type { AarPluginUiContext, Command, Query, StatusCall } from './contract'
+import type {
+  AarPluginUiContext,
+  Command,
+  Query,
+  StatusCall,
+  SettingsCommand,
+  SettingsQuery,
+} from './contract'
 
 type Ticket = Pick<AarPluginUiContext, 'target' | 'kind'> & {
   digest: string
@@ -12,9 +19,24 @@ type Ticket = Pick<AarPluginUiContext, 'target' | 'kind'> & {
   launchToken: string
   entryUrl: string
 }
+type CallArgs =
+  | [
+      contract: 'Host.Status.Query',
+      params: Extract<StatusCall, { operation: 'snapshot' }>,
+      signal: AbortSignal,
+    ]
+  | [
+      contract: 'Host.Status.Command',
+      params: Exclude<StatusCall, { operation: 'snapshot' }>,
+      signal: AbortSignal,
+    ]
+  | [contract: 'Host.Management.Query', params: Query, signal: AbortSignal]
+  | [contract: 'Host.Management.Command', params: Command, signal: AbortSignal]
+  // useSettings calls the current page directly without a port contract.
+  | [params: SettingsQuery | SettingsCommand, signal: AbortSignal]
 export type Launch = {
   ticket: Ticket
-  call: <T>(params: Query | Command | StatusCall, signal: AbortSignal) => Promise<T>
+  call: <T>(...args: CallArgs) => Promise<T>
   fail: () => void
   navigate: (method: string, id?: string) => void
 }
@@ -123,9 +145,17 @@ function Session({
       </aside>
     )
   if (!ticket) return <p role="status">正在加载插件界面…</p>
-  async function call<T>(params: Query | Command | StatusCall, signal: AbortSignal) {
-    const statusWrite = params.contract === 'Host.Status.Command'
-    const write = statusWrite || params.operation === 'save'
+  async function call<T>(...args: CallArgs): Promise<T> {
+    if (args.length === 2) {
+      const [params, signal] = args
+      return 'expectedSettingsRevision' in params
+        ? call<T>('Host.Management.Command', params, signal)
+        : call<T>('Host.Management.Query', params, signal)
+    }
+    const [contract, params, signal] = args
+    const statusWrite = contract === 'Host.Status.Command'
+    const serializeWrite =
+      statusWrite || (contract === 'Host.Management.Command' && params.operation === 'save')
     try {
       return await host.call<T>(
         'ports/ui-call',
@@ -133,9 +163,9 @@ function Session({
         {
           ...params,
           launchToken: ticket!.launchToken,
-          contract: params.contract ?? (write ? 'Host.Management.Command' : 'Host.Management.Query'),
+          contract,
         },
-        write,
+        serializeWrite,
       )
     } catch (error) {
       if (!signal.aborted && error instanceof Rejection && error.message === 'ui_launch_invalid')

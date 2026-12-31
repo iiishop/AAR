@@ -33,12 +33,13 @@ function setup() {
 it('forwards status calls without substituting the graph revision or accepting injected fields', () => {
   const { send, call, signal } = setup()
   send({ ...change, launchToken: 'untrusted' })
-  expect(call).toHaveBeenCalledWith(change, signal)
+  expect(call).toHaveBeenCalledWith(change.contract, change, signal)
   const query = { contract: 'Host.Status.Query', operation: 'snapshot' }
   send(query, 'ports.query')
-  expect(call).toHaveBeenCalledWith(query, signal)
-  send({ operation: 'get' }, 'ports.query')
-  expect(call).toHaveBeenCalledWith({ operation: 'get' }, signal)
+  expect(call).toHaveBeenCalledWith(query.contract, query, signal)
+  const targetPort = 'other/main/data'
+  send({ operation: 'get', targetPort }, 'ports.query')
+  expect(call).toHaveBeenCalledWith('Host.Management.Query', { operation: 'get', targetPort }, signal)
 })
 it.each([
   { operation: 'rebuild-storage' },
