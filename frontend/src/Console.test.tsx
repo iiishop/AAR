@@ -77,6 +77,7 @@ it('serializes saves, compares the 409 draft and clears private state on 401', a
   screen.getByDisplayValue('其他窗口')
   fireEvent.click(screen.getByText('重新扫描'))
   await screen.findByLabelText('管理令牌')
+  expect(screen.queryByText(/未保存的更改已丢失/)).toBeNull()
   expect(screen.queryByDisplayValue('其他窗口')).toBeNull()
   expect(screen.queryByText('/data')).toBeNull()
 })
@@ -283,6 +284,7 @@ it('serializes settings commands, keeps the 409 draft and clears protected field
   fireEvent.click(screen.getByText('保留我的值'))
   fireEvent.click(screen.getByText('保存设置'))
   await screen.findByLabelText('管理令牌')
+  expect(screen.getByRole('alert').textContent).toContain('未保存的更改已丢失')
   expect(screen.queryByDisplayValue('未保存')).toBeNull()
   location.hash = ''
 })
@@ -461,6 +463,8 @@ it.each(['session', 'subject', 'binding'])(
     if (loss === 'binding') graph.bindings = saved.filter((l) => l.from !== target)
     fireEvent.focus(window)
     await waitFor(() => expect(document.querySelector('[data-dirty=true]')).toBeNull())
+    if (loss === 'session')
+      expect(screen.getByRole('alert').textContent).toContain('未保存的更改已丢失')
     graph.bindings = saved
     data['ports/console'] = ports
     fireEvent.focus(window)

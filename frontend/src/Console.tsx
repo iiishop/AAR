@@ -137,11 +137,11 @@ function Panel({ item }: { item: Contribution }) {
     </main>
   )
 }
-export function Console(access: Access) {
+export function Console(access: Access & { sessionNotice?: ReactNode }) {
   const host = useHost(access)
-  return <Shell key={host.view?.status.subjectId} host={host} />
+  return <Shell key={host.view?.status.subjectId} host={host} notice={access.sessionNotice} />
 }
-function Shell({ host }: { host: Host }) {
+function Shell({ host, notice }: { host: Host; notice?: ReactNode }) {
   const [impacted, setImpacted] = useState<string[]>([])
   const [lastPage, setLastPage] = useState<string>()
   const [hash, setHash] = useState(location.hash)
@@ -282,6 +282,7 @@ function Shell({ host }: { host: Host }) {
           退出登录
         </button>
       </header>
+      {notice}
       {choosing && (
         <dialog
           aria-label="查看连接"
