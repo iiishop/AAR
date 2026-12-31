@@ -11,9 +11,11 @@ public record HostStatus(Guid? SubjectId, bool Ready, string? Error, string Data
     Diagnostic[] Diagnostics, string[] RecoveryActions);
 
 public record ConsolePort(string Contract, string Direction, int Min = 0, int? Max = null);
-public record Contribution(string Id, string Contract, string Label, string? Fault = null);
-public record Panel(string PanelId, string Label, bool Enabled, bool Active, string? Fault);
-public record Catalog(Contribution[] Contributions, Diagnostic[] Diagnostics);
+public record Contribution(string Id, string Contract, string Label, string? Fault = null,
+    string? Renderer = null, string? PluginId = null, PanelDescriptor? Panel = null, SettingsPage? Page = null);
+public record Panel(string PanelId, string Label, bool Enabled, bool Active, string? Fault,
+    string? PluginId = null, string? Renderer = null, string? Reason = null);
+public record Catalog(Contribution[] Contributions, Diagnostic[] Diagnostics, Panel[]? Recoverable = null);
 
 // Only trusted, bound contributions. Include failed panels with a sanitized fault for host recovery.
 public interface IPluginCatalogProvider

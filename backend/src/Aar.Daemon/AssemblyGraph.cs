@@ -17,6 +17,7 @@ internal sealed class Installation
 internal sealed class AssemblyState
 {
     internal Func<PortRequest, Func<PortResponse>, PortResponse> SaveOnce { get; set; } = null!;
+    public bool Bootstrapped { get; set; }
     public long Revision { get; set; }
     public string Inventory { get; set; } = "";
     public Dictionary<string, Installation> Plugins { get; set; } = [];

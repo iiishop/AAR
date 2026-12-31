@@ -5,7 +5,11 @@ public record PluginManifest(string PluginId, string Name, string Version, strin
 public record PluginPart(string Id, PluginPort[] Ports, bool Optional = false);
 public record PluginPort(string Id, string Direction, string Contract, string Version,
     string Interaction, string Scope, string Permission, int Min = 0, int? Max = null,
-    bool StartupDependency = false, bool AutoConnect = true, SettingsPage? Page = null);
+    bool StartupDependency = false, bool AutoConnect = true, SettingsPage? Page = null,
+    PanelDescriptor? Panel = null);
+public record PanelDescriptor(string Title, string Renderer = "declarative", string? Description = null,
+    PanelSection[]? Sections = null);
+public record PanelSection(string Title, string Text);
 public record SettingsPage(string Title, Setting[] Fields);
 public record Setting(string Key, string Label, string Type, bool Required = true, int MaxLength = 256);
 public record Binding(string From, string To);

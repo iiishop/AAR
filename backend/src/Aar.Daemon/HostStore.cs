@@ -6,10 +6,10 @@ using Microsoft.Data.Sqlite;
 
 namespace Aar.Daemon;
 
-internal sealed class HostError(int status, string code, HostConfiguration? current = null) : Exception(code)
+internal sealed class HostError(int status, string code, object? current = null) : Exception(code)
 {
     public int Status => status;
-    public HostConfiguration? Current => current;
+    public object? Current => current;
 }
 
 internal record Change(Guid ExpectedSubjectId, long ExpectedRevision, Guid ChangeId);
@@ -194,7 +194,7 @@ internal sealed partial class HostStore(HostPaths paths)
     }
 
     public HostConfiguration Publish(string action, Change change,
-        Func<HostConfiguration, HostConfiguration> apply)
+        Func<HostConfiguration, HostConfiguration> apply, Action<AssemblyState>? recover = null)
     {
         if (change.ExpectedSubjectId == Guid.Empty || change.ChangeId == Guid.Empty || change.ExpectedRevision < 0 ||
             change is Save save && !Valid(save.Credentials)) throw new HostError(400, "invalid_request");
@@ -226,12 +226,21 @@ internal sealed partial class HostStore(HostPaths paths)
 
                 var revision = checked(current.Revision + 1);
                 var next = apply(current) with { Revision = revision, LastKnownGoodRevision = revision };
+                if (recover != null)
+                {
+                    if (current.SafeMode) throw new HostError(503, "safe_mode");
+                    var subject = change.ExpectedSubjectId.ToString();
+                    var graph = LoadAssembly(db, subject, out var raw);
+                    recover(graph);
+                    SaveAssembly(db, subject, graph, raw);
+                }
                 var payload = JsonSerializer.Serialize(next, Json);
                 Sql(db, "INSERT INTO releases VALUES($0,$1,$2,$3)", revision, payload, key, fingerprint);
                 Sql(db, "UPDATE host SET revision=$0,payload=$1", revision, payload);
                 tx.Commit();
                 return next;
             }
+            catch (JsonException) { throw new HostError(503, "assembly_corrupt"); }
             catch (Exception ex) when (StorageFailure(ex)) { throw new HostError(503, Failure(ex)); }
         }
     }

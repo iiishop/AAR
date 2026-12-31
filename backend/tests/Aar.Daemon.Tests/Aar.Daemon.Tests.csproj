@@ -23,6 +23,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Content Include="../../samples/**/aar-plugin.json" Exclude="../../samples/Writer/**;../../samples/Reader/**" LinkBase="samples" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../../samples/*/*.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
   <Target Name="CopySamples" AfterTargets="Build">

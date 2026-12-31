@@ -1,0 +1,47 @@
+{
+  "pluginId": "sample.relay",
+  "name": "变更中继",
+  "version": "1.0.0",
+  "source": "AAR samples",
+  "runtime": "declarative",
+  "permissions": [
+    "use"
+  ],
+  "parts": [
+    {
+      "id": "main",
+      "optional": false,
+      "ports": [
+        {
+          "id": "panel",
+          "contract": "Manager.UI.Panel",
+          "interaction": "ui-contribution",
+          "direction": "output",
+          "scope": "local",
+          "permission": "use",
+          "version": "1.0.0",
+          "panel": {
+            "title": "变更中继",
+            "renderer": "declarative",
+            "sections": [
+              {
+                "title": "输入已连接",
+                "text": "此面板需要至少一个 Sample.Changed 输入。"
+              }
+            ]
+          }
+        },
+        {
+          "id": "changed",
+          "contract": "Sample.Changed",
+          "interaction": "event",
+          "direction": "input",
+          "scope": "local",
+          "permission": "use",
+          "version": "^1.0.0",
+          "min": 1
+        }
+      ]
+    }
+  ]
+}
