@@ -1771,3 +1771,49 @@ nav a.atRisk {
   flex: 1;
   min-width: 0;
 }
+#credentials .fieldTitle {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 26px;
+  flex-wrap: wrap;
+}
+#credentials .change {
+  font-size: 13px;
+  font-weight: 600;
+  padding: 4px 10px;
+  background: var(--tint);
+  color: var(--accent);
+  border-radius: 10px;
+  box-shadow: none;
+  transform: none;
+}
+#credentials small {
+  color: #53647b;
+  font-size: 13px;
+}
+#credentials .comparison {
+  grid-column: 1/-1;
+  flex-basis: 100%;
+  display: grid;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: var(--mist);
+  overflow-wrap: anywhere;
+  margin-top: 10px;
+}
+#credentials .comparison .line {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+#credentials .remote {
+  max-height: 180px;
+  overflow: auto;
+}
+#host .safeToggle {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 8px;
+}

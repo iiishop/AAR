@@ -94,7 +94,16 @@ export function mount(root, host) {
   const summary = el('header')
   const panels = el('section')
   const config = el('section')
-  const credentials = references({ el, line, action, panel, run, writable })
+  let dismissLossPrompt
+  const credentials = references({
+    el,
+    line,
+    action,
+    panel,
+    run,
+    writable,
+    onDirtyChange: () => dismissLossPrompt?.(),
+  })
   const bottom = el('div')
   const content = el('fieldset', summary, el('main', panels, config), credentials.node, bottom)
   const recovery = action('打开宿主恢复', () => navigate(navigation.openRecovery))
@@ -122,16 +131,34 @@ export function mount(root, host) {
       report(describe(error), true)
     }
   }
+  let settingsDirty = context.settingsDirty
   function confirmAction(button, text, apply) {
-    const cancel = action('取消', () => {
+    function dismiss() {
       prompt.replaceWith(button)
+      if (dismissLossPrompt === dismiss) dismissLossPrompt = undefined
+    }
+    function cancel() {
+      dismiss()
       button.focus()
-    })
-    const prompt = el('aside', text, line(cancel, action('确认' + button.textContent, apply, 'danger')))
+    }
+    const back = action('取消', cancel)
+    const prompt = line(el('div', text), back, action('确认' + button.textContent, apply, 'danger'))
+    prompt.classList.add('confirmAction')
+    prompt.onkeydown = (event) => {
+      if (event.key === 'Escape') cancel()
+    }
     button.replaceWith(prompt)
-    cancel.focus()
+    back.focus()
+    return dismiss
+  }
+  function leave(button, safe, apply) {
+    const lost = [credentials.dirty && '凭据引用', safe && settingsDirty && '插件设置'].filter(Boolean)
+    if (!lost.length) return apply()
+    dismissLossPrompt?.()
+    dismissLossPrompt = confirmAction(button, '将丢弃未保存的' + lost.join('和') + '。', apply)
   }
   function render(data) {
+    dismissLossPrompt = undefined
     const { status, panels: catalog, gaps, conflicts } = data
     const current = status.config
     const paths = details(
@@ -183,9 +210,7 @@ export function mount(root, host) {
       if (writable && p.enabled && (p.active || !p.reason)) {
         const disable = () => run('toggle-panel', { panelId: p.panelId, enabled: false })
         const button = action('停用', () =>
-          p.panelId === context.target
-            ? confirmAction(button, '此页将关闭，可从宿主恢复重新启用。', disable)
-            : disable(),
+          p.panelId === context.target ? leave(button, false, disable) : disable(),
         )
         row.append(button)
       }
@@ -198,9 +223,7 @@ export function mount(root, host) {
     )
     if (writable) {
       const safe = action('开启安全模式', () =>
-        confirmAction(safe, '所有插件将暂停，可从宿主恢复退出安全模式。', () =>
-          run('set-safe-mode', { enabled: true }),
-        ),
+        leave(safe, true, () => run('set-safe-mode', { enabled: true })),
       )
       const restore = action('恢复上次可用配置', () =>
         confirmAction(
@@ -226,10 +249,12 @@ export function mount(root, host) {
       return
     }
     busy = true
-    content.disabled = true
+    // Passive snapshots must not blur a focused editor or interrupt composition.
+    content.disabled = !passive
     scan.disabled = true
     const previousRevision = snapshot?.status.config.revision
     if (!passive) report(operation ? '正在提交…' : '正在读取…')
+    let minimum = previousRevision ?? 0
     let failure,
       accepted = false
     if (operation) {
@@ -243,11 +268,19 @@ export function mount(root, host) {
             changeId: crypto.randomUUID(),
           })
         const receipt = await host.ports.command(params)
+        if (disposed) return
         accepted = true
-        if (operation === 'save-credentials') credentials.reset(receipt)
+        if (operation === 'save-credentials') {
+          minimum = receipt.revision
+          credentials.reset(receipt)
+        }
       } catch (error) {
+        if (disposed) return
         failure = describe(error)
-        if (error.details?.current) credentials.sync(error.details.current)
+        if (error.details?.current?.revision >= minimum) {
+          minimum = error.details.current.revision
+          credentials.sync(error.details.current)
+        }
       }
     }
     try {
@@ -256,6 +289,8 @@ export function mount(root, host) {
         const data = await host.ports.query({ contract: 'Host.Status.Query', operation: 'snapshot' })
         if (disposed) return
         if (data.status.subjectId !== context.subjectId) throw new Error('subject_changed')
+        if (data.status.config.revision < minimum) throw new Error('revision_conflict')
+        minimum = data.status.config.revision
         snapshot = data
         render(data)
       } while (queued)
@@ -272,6 +307,7 @@ export function mount(root, host) {
           accepted,
         )
     } catch (error) {
+      content.disabled = true
       content.hidden = true
       report((accepted ? '已提交，状态待核对。' : (failure ?? '')) + describe(error), true)
     } finally {
@@ -281,7 +317,10 @@ export function mount(root, host) {
     }
   }
   const unsubscribe = host.subscribe((event) => {
-    if (event.type === 'context-update') void run(undefined, undefined, true)
+    if (event.type === 'context-update') {
+      settingsDirty = event.context.settingsDirty
+      void run(undefined, undefined, true)
+    }
   })
   void run()
   return () => {

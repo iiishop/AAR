@@ -1,39 +1,113 @@
-const fields = { key: '唯一键', provider: '提供方', referenceId: '引用 ID', label: '名称' }
-const keys = Object.keys(fields)
+import { fields, keys, compare, resolve, same } from './merge.mjs'
 
-export function references({ el, line, action, panel, run, writable }) {
+export function references({ el, line, action, panel, run, writable, onDirtyChange }) {
   let config,
     base,
-    rows = []
+    original,
+    rows = [],
+    trigger
   const list = el('div')
-  const conflict = el('aside')
+  const title = el('h2', '凭据引用')
+  title.tabIndex = -1
+  const marker = el('div')
+  const comparison = el('div')
+  comparison.className = 'comparison'
+  comparison.setAttribute('role', 'group')
+  comparison.setAttribute('aria-label', '凭据差异')
   const hint = el('span', '请填写全部字段，唯一键不能重复。')
   const empty = el('p')
   const add = action('添加引用', () => {
     rows.push({ key: '', provider: '', referenceId: '', label: '' })
-    change()
-    draw()
+    changeDraft(true)
     list.lastChild.querySelector('input').focus()
   })
-  const save = action('保存配置', () => run('save-credentials', { credentials: rows }), 'primary')
+  const save = action(
+    '保存配置',
+    () => {
+      if (base === config.revision && !save.disabled) run('save-credentials', { credentials: rows })
+    },
+    'primary',
+  )
   const discard = action('放弃草稿', () => reset(config))
   const actions = line(save, discard, hint)
+  const heading = line(line(title, marker), add)
   const node = el(
     'section',
-    line(el('h2', '凭据引用'), add),
+    heading,
     el('p', '只填写外部凭据的标识，请勿输入密钥或密码。保存会替换整份引用列表。'),
-    conflict,
     list,
     empty,
     actions,
   )
+  node.id = 'credentials'
+  node.onkeydown = (e) => {
+    if (trigger && e.key === 'Escape' && !e.isComposing) close(true)
+  }
   add.hidden = !writable
-  function change() {
-    base ??= config.revision
-    panel.setDirty(true, JSON.stringify({ base, rows }))
+  function close(focus = false) {
+    comparison.remove()
+    trigger?.setAttribute('aria-expanded', 'false')
+    if (focus) trigger?.focus()
+    trigger = undefined
+  }
+  function review(change, button) {
+    if (trigger === button) return close(true)
+    close()
+    trigger = button
+    button.setAttribute('aria-expanded', 'true')
+    const { index, key } = change
+    function choose(keep) {
+      const next = resolve({ base, original, rows }, config, change, keep)
+      if (!next) reset(config)
+      else {
+        ;({ base, original, rows } = next)
+        changeDraft(true)
+      }
+      title.focus()
+    }
+    let diff
+    if (key)
+      diff = line(
+        '本地',
+        el('b', rows[index][key] || '（空）'),
+        '服务端',
+        el('b', config.credentials[index][key]),
+      )
+    else if (same(original, config.credentials))
+      diff = el('div', '修订 ' + base + ' → ' + config.revision + ' · 凭据引用未变')
+    else {
+      diff = el('div', config.credentials.length ? '服务端引用' : '服务端引用为空')
+      diff.className = 'remote'
+      for (const item of config.credentials)
+        diff.append(line(...keys.map((k) => el('div', fields[k] + ' ', el('b', item[k])))))
+    }
+    comparison.replaceChildren(
+      diff,
+      line(
+        action(key ? '保留本地' : '保留草稿并更新基准', () => choose(true)),
+        action('使用服务端版本', () => choose(false)),
+        action('取消', () => close(true)),
+      ),
+    )
+    if (key) list.children[index].append(comparison)
+    else heading.after(comparison)
+  }
+  function changeDraft(redraw = false) {
+    const wasDirty = base !== undefined
+    if (base === undefined) {
+      base = config.revision
+      original = config.credentials
+    }
+    if (same(rows, config.credentials)) {
+      base = original = undefined
+      panel.setDirty(false)
+    } else panel.setDirty(true, JSON.stringify({ base, original, rows }))
+    if (wasDirty !== (base !== undefined)) onDirtyChange()
+    if (redraw) draw()
     validate()
   }
   function validate() {
+    close()
     const invalid =
       rows.some((row) => keys.some((k) => !row[k].trim())) ||
       new Set(rows.map((r) => r.key)).size !== rows.length
@@ -43,7 +117,16 @@ export function references({ el, line, action, panel, run, writable }) {
     add.disabled = rows.length >= 256
     empty.hidden = rows.length > 0
     empty.textContent = base === undefined ? '暂无凭据引用' : '保存后将清空全部引用。'
-    conflict.hidden = base === undefined || base === config.revision
+    marker.replaceChildren()
+    for (const button of list.querySelectorAll('button.change')) button.remove()
+    if (base === undefined) return
+    if (base === config.revision) return marker.append(el('small', '未保存'))
+    for (const change of compare(original, rows, config.credentials)) {
+      const button = action(change.title, () => review(change, button), 'change')
+      button.setAttribute('aria-expanded', 'false')
+      const slot = change.key ? list.children[change.index].querySelector('.' + change.key) : marker
+      slot.append(button)
+    }
   }
   function draw() {
     list.replaceChildren()
@@ -51,6 +134,7 @@ export function references({ el, line, action, panel, run, writable }) {
       const group = line()
       for (const key of keys) {
         const input = el('input')
+        input.id = 'credential-' + list.children.length + key
         input.value = row[key]
         input.maxLength = 256
         input.required = true
@@ -58,59 +142,55 @@ export function references({ el, line, action, panel, run, writable }) {
         input.autocomplete = 'off'
         input.oninput = () => {
           row[key] = input.value
-          change()
+          changeDraft()
         }
-        group.append(el('label', fields[key], input))
+        const label = el('label', fields[key])
+        label.htmlFor = input.id
+        const fieldTitle = el('div', label)
+        fieldTitle.className = 'fieldTitle ' + key
+        const field = el('div', fieldTitle, input)
+        field.className = 'field'
+        group.append(field)
       }
       if (writable)
         group.append(
           action('移除引用', () => {
             rows = rows.filter((r) => r !== row)
-            change()
-            draw()
+            changeDraft(true)
           }),
         )
       list.append(group)
     }
-    validate()
   }
   function reset(next) {
-    config = next
+    if (base !== undefined) onDirtyChange()
+    config = { ...next }
     rows = next.credentials.map((c) => ({ ...c }))
-    base = undefined
+    base = original = undefined
     panel.setDirty(false)
     draw()
+    validate()
   }
   function sync(next) {
-    // Restore only after a fresh, authorized snapshot. Never replay a save.
     if (!config && writable && panel.draft) {
       const saved = JSON.parse(panel.draft)
       base = saved.base
+      original = saved.original ?? (base === next.revision ? next.credentials : undefined)
       rows = saved.rows
       config = next
-      draw()
-      change()
+      return changeDraft(true)
     }
+    if (config?.revision === next.revision) return
     if (base === undefined) return reset(next)
-    config = next
-    validate()
-    if (conflict.hidden) return
-    const remote = el(
-      'table',
-      el('thead', el('tr', ...keys.map((k) => el('th', fields[k])))),
-      el('tbody', ...config.credentials.map((c) => el('tr', ...keys.map((k) => el('td', c[k]))))),
-    )
-    conflict.replaceChildren(
-      '草稿基于修订 ' + base + '，当前服务端修订 ' + config.revision,
-      config.credentials.length ? remote : el('p', '服务端暂无引用。'),
-      line(
-        action('使用服务端版本', () => reset(config)),
-        action('保留草稿并更新基准', () => {
-          base = config.revision
-          change()
-        }),
-      ),
-    )
+    config = { ...next }
+    changeDraft()
   }
-  return { node, reset, sync }
+  return {
+    node,
+    reset,
+    sync,
+    get dirty() {
+      return base !== undefined
+    },
+  }
 }

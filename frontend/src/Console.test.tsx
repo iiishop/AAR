@@ -64,6 +64,14 @@ it('serializes saves, compares the 409 draft and clears private state on 401', a
   })
   const current = { ...config, revision: 2, credentials: [{ ...credential, label: '其他窗口' }] }
   resolve(Response.json({ error: 'revision_conflict', current }, { status: 409 }))
+  const conflict = await screen.findByText('名称冲突')
+  expect(document.querySelector('#credentials aside')).toBeNull()
+  expect(screen.queryByText('其他窗口')).toBeNull()
+  fireEvent.click(conflict)
+  fireEvent.keyDown(screen.getByText('使用服务端版本'), { key: 'Escape' })
+  expect(document.activeElement).toBe(conflict)
+  expect(post).toHaveBeenCalledTimes(1)
+  fireEvent.click(conflict)
   await screen.findByText('其他窗口')
   screen.getByDisplayValue('草稿')
   expect((save as HTMLButtonElement).disabled).toBe(true)
@@ -88,6 +96,45 @@ it('keeps a failed panel reachable after an enable receipt', async () => {
   await waitFor(() => expect(screen.queryByText('已加载')).toBeNull())
 })
 
+it('warns for a retained settings draft before safe mode, but keeps recovery credentials', async () => {
+  history.replaceState(null, '', '/')
+  const post = vi.fn(async () =>
+    Response.json({ status: 'ok', settingsRevision: 1, values: { text: 'original' } }),
+  )
+  settings(post)
+  await openSettings()
+  fireEvent.change(await screen.findByDisplayValue('original'), { target: { value: 'edited' } })
+  await moveTo('#recovery')
+  const safe = await screen.findByText('开启安全模式')
+  fireEvent.change(await screen.findByDisplayValue('初始'), { target: { value: 'local-draft' } })
+  const calls = post.mock.calls.length
+  fireEvent.click(safe)
+  screen.getByText('将丢弃未保存的插件设置。')
+  fireEvent.keyDown(screen.getByText('取消'), { key: 'Escape' })
+  expect(document.activeElement).toBe(safe)
+  fireEvent.click(safe)
+  fireEvent.click(screen.getByText('取消'))
+  expect(post.mock.calls).toHaveLength(calls)
+  screen.getByDisplayValue('local-draft')
+  history.replaceState(null, '', '/')
+})
+
+it('clears the recovery draft when the peer publishes identical content', async () => {
+  const post = vi.fn()
+  const data = mount(post)
+  fireEvent.change(await screen.findByDisplayValue('初始'), { target: { value: 'same' } })
+  expect(document.querySelector('#credentials')?.getAttribute('data-dirty')).toBe('true')
+  Object.assign(data['host/status'] as object, {
+    config: { ...config, revision: 2, credentials: [{ ...credential, label: 'same' }] },
+  })
+  fireEvent.focus(window)
+  await waitFor(() =>
+    expect(document.querySelector('#credentials')?.getAttribute('data-dirty')).toBe('false'),
+  )
+  screen.getByDisplayValue('same')
+  expect(post).not.toHaveBeenCalled()
+})
+
 it('locks ambiguous writes until refreshed and requires explicit rebasing', async () => {
   const post = vi
     .fn()
@@ -101,6 +148,8 @@ it('locks ambiguous writes until refreshed and requires explicit rebasing', asyn
   expect(save.disabled).toBe(true)
   Object.assign(data['host/status'] as object, { config: { ...config, revision: 2 } })
   fireEvent.click(screen.getByText('刷新状态'))
+  fireEvent.click(await screen.findByText('配置已更新'))
+  expect(screen.queryByText('名称冲突')).toBeNull()
   const rebase = await screen.findByText('保留草稿并更新基准')
   expect(save.disabled).toBe(true)
   fireEvent.click(rebase)
@@ -153,6 +202,7 @@ it('discards the old subject after a rejected rebased save and requires a fresh 
   const data = mount(post)
   fireEvent.change(await screen.findByDisplayValue('初始'), { target: { value: '旧草稿' } })
   fireEvent.click(screen.getByText('保存配置'))
+  fireEvent.click(await screen.findByText('配置已更新'))
   fireEvent.click(await screen.findByText('保留草稿并更新基准'))
   fireEvent.click(screen.getByText('保存配置'))
   await screen.findByText(/主体已变更.*未写入.*刷新状态/)
@@ -1288,8 +1338,9 @@ it.each(['peer', 'local', 'rescan', 'subject', 'logout'])(
       return
     }
     if (safe) {
-      screen.getByText(/草稿基于修订 1/)
-      screen.getByText('初始')
+      fireEvent.click(screen.getByText('配置已更新'))
+      screen.getByText(/修订 1 → 2/)
+      screen.getByText(/凭据引用未变/)
       expect((screen.getByText('保存配置') as HTMLButtonElement).disabled).toBe(true)
       fireEvent.click(screen.getByText(mode === 'peer' ? '使用服务端版本' : '保留草稿并更新基准'))
       if (mode === 'local') {
@@ -1339,7 +1390,7 @@ it('keeps a recovery draft started while safe mode hides an explicitly linked pa
   fireEvent.focus(window)
   await screen.findByRole('link', { name: '首页' })
   screen.getByDisplayValue('待确认')
-  screen.getByText(/草稿基于修订 1/)
+  screen.getByText('配置已更新')
   history.replaceState(null, '', '/')
 })
 
