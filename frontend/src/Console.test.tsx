@@ -803,3 +803,55 @@ it('marks only changed fields and clears a reverted draft without saving', async
   expect(document.querySelector('.editDot, [data-dirty=true]')).toBeNull()
   location.hash = ''
 })
+
+it.each([false, true])(
+  'keeps a disputed quantity explicit when retyping its old value (edit text: %s)',
+  async (editText) => {
+    let values = { text: '开端', count: 7 }
+    let settingsRevision = 1
+    const writes: { payload: typeof values; expectedSettingsRevision: number }[] = []
+    const data = settings(async (path, options) => {
+      if (path.endsWith('query')) return Response.json({ status: 'ok', values, settingsRevision })
+      const body = JSON.parse(String(options.body))
+      writes.push(body)
+      settingsRevision++
+      if (writes.length === 1) {
+        values = { ...values, count: 9 }
+        return Response.json(
+          { error: 'settings_conflict', current: { revision: 1, status: 'ok', values, settingsRevision } },
+          { status: 409 },
+        )
+      }
+      values = body.payload
+      return Response.json({ status: 'saved', settingsRevision })
+    })
+    const ports = data['ports/console'] as { contributions: { page: unknown }[] }
+    ports.contributions[0].page = {
+      ...page,
+      fields: [...page.fields, { key: 'count', type: 'integer', label: '数量' }],
+    }
+    await openSettings()
+    const count = await screen.findByDisplayValue('7')
+    fireEvent.change(count, { target: { value: '8' } })
+    fireEvent.click(screen.getByText('保存设置'))
+    await screen.findByRole('button', { name: '数量的冲突' })
+    fireEvent.change(count, { target: { value: '7' } })
+    if (editText) fireEvent.change(screen.getByLabelText('内容'), { target: { value: '乙更新' } })
+    screen.getByDisplayValue('7')
+    expect((screen.getByText('保存设置') as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.keyDown(count, { key: 's', ctrlKey: true })
+    expect(writes).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: '数量的冲突' }))
+    screen.getByText('9')
+    fireEvent.click(screen.getByText('保留我的值'))
+    fireEvent.click(screen.getByText('保存设置'))
+    await screen.findByText(/已保存 · 已回读/)
+    expect(writes).toHaveLength(2)
+    expect(writes[1]).toMatchObject({
+      expectedSettingsRevision: 2,
+      payload: { text: editText ? '乙更新' : '开端', count: 7 },
+    })
+    screen.getByDisplayValue('7')
+    location.hash = ''
+  },
+)

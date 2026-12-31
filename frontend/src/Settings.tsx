@@ -66,7 +66,7 @@ export function Settings({
   const pending = useRef(false)
   const latest = useRef(draft)
   const values = draft?.values ?? remote?.values ?? {}
-  const conflicts = draft && remote ? reconcile(fields, draft, remote).conflicts : new Set<string>()
+  const conflicts = draft?.unresolved ?? new Set<string>()
 
   function update(next?: Edit) {
     latest.current = next
@@ -331,19 +331,22 @@ export function Settings({
                 update()
                 return
               }
-              const base = draft?.base ?? remote.values
+              const unresolved = new Set(conflicts)
+              if (matchesRemote) unresolved.delete(key)
               update({
-                base: disputed && matchesRemote ? { ...base, [key]: remote.values[key] } : base,
+                base: remote.values,
+                unresolved,
                 settingsRevision: remote.settingsRevision,
                 values: next,
               })
             }
             const choose = (mine: boolean) => {
               if (!draft) return
-              const base = { ...draft.base, [key]: remote.values[key] }
+              const unresolved = new Set(conflicts)
+              unresolved.delete(key)
               apply(remote, {
                 ...draft,
-                base,
+                unresolved,
                 values: mine ? values : { ...values, [key]: remote.values[key] ?? '' },
               })
               setMessage('')

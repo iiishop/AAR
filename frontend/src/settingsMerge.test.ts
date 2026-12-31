@@ -41,3 +41,21 @@ it('keeps separate competing fields across a second refresh while carrying untou
   expect([...second.conflicts]).toEqual(['text'])
   expect(second.edit?.values).toEqual({ text: '乙', count: 8, hint: '新提示', active: true })
 })
+
+it('keeps a retyped old value disputed across reads until the remote value matches', () => {
+  const first = reconcile(
+    fields,
+    { settingsRevision: 1, base, values: { ...base, count: '8' } },
+    { settingsRevision: 2, values: { ...base, count: 9 } },
+  )
+  const retyped = { ...first.edit!, values: { ...base, count: '7' } }
+  const next = reconcile(fields, retyped, {
+    settingsRevision: 3,
+    values: { ...base, count: 10, active: false },
+  })
+  expect([...next.conflicts]).toEqual(['count'])
+  expect(next.edit?.values).toMatchObject({ count: '7', active: false })
+  const matched = reconcile(fields, next.edit!, { settingsRevision: 4, values: base })
+  expect(matched.conflicts.size).toBe(0)
+  expect(matched.edit).toBeUndefined()
+})

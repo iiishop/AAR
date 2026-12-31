@@ -2,7 +2,7 @@ import type { SettingsValues as Values } from './api'
 import type { Field } from './graph'
 
 export type Snapshot = { values: Values; settingsRevision: number }
-export type Edit = Snapshot & { base: Values }
+export type Edit = Snapshot & { base: Values; unresolved?: ReadonlySet<string> }
 
 export function same(field: Field, a: Values[string], b: Values[string]) {
   const normalize = (value: Values[string]) =>
@@ -10,11 +10,10 @@ export function same(field: Field, a: Values[string], b: Values[string]) {
   return normalize(a) === normalize(b)
 }
 
-// Keep the original base only for fields still in dispute. This lets a
-// suspended draft reconstruct its choices against a newer read on return.
+// Rebase onto the latest read. A disputed field stays explicit even when
+// the user types its pre-conflict value again, including across page switches.
 export function reconcile(fields: Field[], draft: Edit, current: Snapshot) {
-  const base = { ...current.values },
-    values = { ...current.values }
+  const values = { ...current.values }
   const conflicts = new Set<string>()
   let dirty = false
   for (const f of fields) {
@@ -22,16 +21,16 @@ export function reconcile(fields: Field[], draft: Edit, current: Snapshot) {
       local = draft.values[k],
       original = draft.base[k],
       remote = current.values[k]
-    if (same(f, local, original) || same(f, local, remote)) continue
+    const disputed = draft.unresolved?.has(k)
+    if (same(f, local, remote) || (!disputed && same(f, local, original))) continue
     dirty = true
     values[k] = local ?? ''
-    if (!same(f, remote, original)) {
-      conflicts.add(k)
-      base[k] = original
-    }
+    if (disputed || !same(f, remote, original)) conflicts.add(k)
   }
   return {
     conflicts,
-    edit: dirty ? { values, base, settingsRevision: current.settingsRevision } : undefined,
+    edit: dirty
+      ? { values, base: current.values, settingsRevision: current.settingsRevision, unresolved: conflicts }
+      : undefined,
   }
 }
