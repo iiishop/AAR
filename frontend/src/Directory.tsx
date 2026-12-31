@@ -131,6 +131,7 @@ function Path({ path }: { path?: string }) {
 }
 
 type ListProps = {
+  feedback: string
   view: string
   hidden: boolean
   rows: Row[]
@@ -148,7 +149,10 @@ class List extends Component<ListProps> {
   getSnapshotBeforeUpdate(prev: ListProps) {
     if (
       prev.hidden ||
-      (prev.rows === this.props.rows && prev.view === this.props.view && !this.props.hidden)
+      (prev.rows === this.props.rows &&
+        prev.view === this.props.view &&
+        prev.feedback === this.props.feedback &&
+        !this.props.hidden)
     )
       return null
     const box = this.box.current!,
@@ -168,10 +172,20 @@ class List extends Component<ListProps> {
           break
         }
     }
-    return buttons.indexOf(document.activeElement as HTMLButtonElement)
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+    const focused = buttons[index]
+    const y = focused?.offsetTop - box.scrollTop
+    return {
+      index,
+      wasVisible: !!focused && y >= 0 && y + focused.offsetHeight <= box.clientHeight,
+    }
   }
-  componentDidUpdate(prev: ListProps, _: unknown, index: number | null) {
-    if (this.props.hidden || (!prev.hidden && index === null)) return
+  componentDidUpdate(
+    prev: ListProps,
+    _: unknown,
+    snapshot: { index: number; wasVisible: boolean } | null,
+  ) {
+    if (this.props.hidden || (!prev.hidden && snapshot === null)) return
     const box = this.box.current!,
       buttons = this.buttons()
     const saved = this.positions.get(this.props.view)
@@ -180,11 +194,21 @@ class List extends Component<ListProps> {
       anchor && saved
         ? anchor.offsetTop - saved.offsets.get(anchor.dataset.id!)!
         : (saved?.top ?? 0)
-    if (index !== null && index >= 0 && document.activeElement === document.body) {
+    if (!snapshot || snapshot.index < 0 || prev.view !== this.props.view) return
+    const { index, wasVisible } = snapshot
+    if (document.activeElement === document.body) {
       const next = buttons[Math.min(index, buttons.length - 1)] ?? this.props.search.current
       next?.focus({
         preventScroll: true,
       })
+    }
+    if (wasVisible && box.contains(document.activeElement)) {
+      const active = document.activeElement as HTMLElement
+      if (
+        active.offsetTop < box.scrollTop ||
+        active.offsetTop + active.offsetHeight > box.scrollTop + box.clientHeight
+      )
+        active.scrollIntoView?.({ block: 'nearest' })
     }
   }
   render() {
@@ -197,6 +221,7 @@ class List extends Component<ListProps> {
 }
 
 export function Directory({
+  feedback,
   rows,
   selected,
   locate,
@@ -208,6 +233,7 @@ export function Directory({
   hidden,
   choose,
 }: {
+  feedback: string
   rows: Row[]
   selected?: string
   locate: (id: string) => void
@@ -223,7 +249,7 @@ export function Directory({
     [pending, filter] = useState(false)
   const search = useRef<HTMLInputElement>(null),
     list = useRef<List>(null)
-  const [cursor, move] = useState<string>()
+  const [cursor, move] = useState<{ id: string; index: number; view: string }>()
   const query = normalize(text)
   const visible = useMemo(
     () => rows.filter((r) => (!pending || r.attention) && normalize(r.description).includes(query)),
@@ -231,7 +257,13 @@ export function Directory({
   )
   const count = rows.filter((r) => r.attention).length
   const current = visible.find((r) => r.id === selected)
-  const stop = visible.find((r) => r.id === cursor) ?? current ?? visible[0]
+  const view = (pending ? 'pending:' : 'all:') + query
+  // Selection stays independent of the keyboard cursor, even while hidden.
+  const stop =
+    visible.find((r) => r.id === cursor?.id) ??
+    (cursor?.view === view ? visible[Math.min(cursor.index, visible.length - 1)] : undefined) ??
+    current ??
+    visible[0]
   const [tip, present] = useState<{ el: HTMLElement; top: number }>()
   const timer = useRef<number>(0)
   function dismiss() {
@@ -358,7 +390,8 @@ export function Directory({
         ref={list}
         hidden={hidden}
         rows={visible}
-        view={(pending ? 'pending:' : 'all:') + query}
+        view={view}
+        feedback={feedback}
         search={search}
       >
         {!query && !pending && !rows.some((r) => r.pkg) && (
@@ -397,7 +430,7 @@ export function Directory({
                 onMouseEnter={(e) => hover(e.currentTarget)}
                 onMouseLeave={dismiss}
                 onFocus={(e) => {
-                  move(r.id)
+                  move({ id: r.id, index: i, view })
                   if (e.currentTarget.matches(':focus-visible')) hover(e.currentTarget)
                 }}
                 onBlur={dismiss}
@@ -419,6 +452,7 @@ export function Directory({
                 }}
                 onClick={(e) => {
                   dismiss()
+                  move({ id: r.id, index: i, view })
                   locate(r.id)
                   if (r.missing || r.diagnostic) {
                     const el = e.currentTarget

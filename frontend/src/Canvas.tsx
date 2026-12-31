@@ -333,16 +333,34 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
       else back.current?.focus({ preventScroll: true })
       return
     }
-    const item = rail.current?.querySelector<HTMLElement>('[aria-current=true]')
+    const item = rail.current?.querySelector<HTMLElement>(
+      revealRow.current ? '.leaf[aria-current=true]' : '.leaf[tabindex="0"]',
+    )
     const destination =
       priorFocus.current?.isConnected && priorFocus.current !== document.body
         ? priorFocus.current
         : (item ?? rail.current?.querySelector<HTMLElement>('input[type=search]'))
     destination?.focus({ preventScroll: true })
-    if (revealRow.current) item?.scrollIntoView({ block: 'nearest' })
+    if (destination === item) item?.scrollIntoView?.({ block: 'nearest' })
     priorFocus.current = null
     revealRow.current = false
   }, [mode])
+  const original = useRef<string | undefined>(undefined)
+  function locateOriginal(id: string) {
+    original.current = id
+    locate(id)
+  }
+  // Wait until the modal has released focus. A filtered-out target stays filtered.
+  useEffect(() => {
+    if (state.item || !original.current) return
+    const id = original.current
+    original.current = undefined
+    const item = rail.current?.querySelector<HTMLElement>('.leaf[aria-current=true]')
+    if (item?.dataset.id === id) {
+      item.focus({ preventScroll: true })
+      item.scrollIntoView({ block: 'nearest' })
+    }
+  }, [state.item])
   const internal = useRef(false)
   const accepting = !wide && !locked && !state.manual && !state.item && !state.loading && !pulling
   useEffect(() => {
@@ -619,6 +637,7 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
         <div ref={rail} className="rail directory" hidden={wide}>
           <Directory
             rows={rows}
+            feedback={state.progress}
             hidden={wide}
             selected={row?.id}
             locate={locate}
@@ -824,7 +843,7 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
         </div>
       </div>
       {(state.item || state.manual) && (
-        <Installer host={host} state={state} done={done} locate={locate} />
+        <Installer host={host} state={state} done={done} locate={locateOriginal} />
       )}
     </div>
   )

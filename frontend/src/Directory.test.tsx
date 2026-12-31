@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, onTestFinished, expect, it, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-library/react'
 import { Canvas } from './Canvas'
 import { directoryRows } from './Directory'
@@ -248,4 +248,118 @@ it('keeps conflict paths distinct and does not propose authorization for an isol
   fireEvent.click(button('查看详情'))
   expect(screen.queryByText('核对安装与授权')).toBeNull()
   expect(screen.queryByText('卸载插件')).toBeNull()
+})
+
+it.each(['team.reader', 'team.writer'])(
+  'shows the exact missing installation %s throughout uninstall review',
+  async (id) => {
+    const absent = ['team.reader', 'team.writer'].map((pluginId) => ({
+      pluginId,
+      installedVersion: '1.0',
+    }))
+    render(board({ ...graph, absent }))
+    fireEvent.click(button(new RegExp(id)))
+    fireEvent.click(button('查看详情'))
+    const remove = button('卸载插件')
+    remove.focus()
+    fireEvent.click(remove)
+    await waitFor(() => expect(call).toHaveBeenCalled())
+    const preview = within(document.querySelector<HTMLElement>('.preview')!)
+    expect(preview.getByText(id)).toBeTruthy()
+    expect(preview.getByText(/缺失/)).toBeTruthy()
+    expect(preview.getByText(/移除安装和信任/)).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(document.activeElement).toBe(button('卸载插件'))
+  },
+)
+
+it.each([false, true])(
+  'restores the independent directory cursor after details (deleted=%s)',
+  (deleted) => {
+    const { rerender } = render(board())
+    query('team')
+    fireEvent.keyDown(search(), { key: 'ArrowDown' })
+    const first = button(/记录 · one/),
+      last = button(/记录 · two/)
+    fireEvent.click(first)
+    fireEvent.keyDown(first, { key: 'End' })
+    expect(document.activeElement).toBe(last)
+    const inspect = button('查看详情')
+    inspect.focus()
+    fireEvent.click(inspect)
+    if (deleted) rerender(board({ ...graph, revision: 2, packages: [graph.packages[1]] }))
+    fireEvent.click(button('返回目录'))
+    expect(document.activeElement).toBe(deleted ? first : last)
+    expect(first.getAttribute('aria-current')).toBe('true')
+  },
+)
+it('moves focus next to a deleted selection without selecting a replacement', () => {
+  const { rerender } = render(board())
+  query('team')
+  fireEvent.keyDown(search(), { key: 'ArrowDown' })
+  fireEvent.click(button(/记录 · one/))
+  fireEvent.click(button('查看详情'))
+  rerender(board({ ...graph, revision: 2, packages: [graph.packages[0]] }))
+  fireEvent.click(button('返回目录'))
+  expect(document.activeElement).toBe(button(/记录 · two/))
+  expect(document.querySelector('.leaf[aria-current]')).toBeNull()
+})
+
+it('reveals a focused row only when new drop feedback clips it', () => {
+  const { container } = render(board())
+  query('team')
+  const box = tree(),
+    last = button(/记录 · two/)
+  Object.defineProperty(box, 'clientHeight', {
+    get: () => (container.querySelector('.feedback') ? 56 : 100),
+  })
+  const reveal = vi.fn()
+  Object.defineProperties(last, {
+    offsetTop: { value: 44 },
+    offsetHeight: { value: 56 },
+    scrollIntoView: { value: reveal },
+  })
+  last.focus()
+  fireEvent.click(last)
+  expect(reveal).not.toHaveBeenCalled()
+  fireEvent.drop(container.querySelector('.work')!, {
+    dataTransfer: { types: ['Files'], items: [{ kind: 'file' }] },
+  })
+  expect(document.activeElement).toBe(last)
+  expect(reveal).toHaveBeenCalledWith({ block: 'nearest' })
+})
+
+it('reveals the matching original after staged conflict cleanup without clearing search', async () => {
+  const dialog = HTMLDialogElement.prototype
+  const { showModal, close } = dialog
+  onTestFinished(() => void Object.assign(dialog, { showModal, close }))
+  dialog.showModal = function () {
+    this.open = true
+  }
+  dialog.close = function () {
+    this.open = false
+  }
+  const staged = {
+    stageId: 'duplicate',
+    targetPath: 'plugins/a',
+    manifest: { ...graph.packages[1].manifest, permissions: [] },
+    conflict: true,
+  }
+  call.mockResolvedValueOnce(staged).mockResolvedValueOnce({})
+  const { container } = render(board())
+  query('team')
+  const original = button(/记录 · one/),
+    reveal = vi.fn()
+  Object.defineProperty(original, 'scrollIntoView', { value: reveal })
+  fireEvent.click(button(/记录 · two/))
+  const file = Object.assign(new File(['{}'], 'aar-plugin.json'), {
+    webkitRelativePath: 'a/aar-plugin.json',
+  })
+  fireEvent.change(container.querySelector('input[type=file]')!, { target: { files: [file] } })
+  fireEvent.click(await screen.findByText('定位原包'))
+  await waitFor(() => expect(reveal).toHaveBeenCalledWith({ block: 'nearest' }))
+  expect(call.mock.calls.map((c) => c[0])).toEqual(['plugins/stage', 'plugins/stage/duplicate'])
+  expect(search().value).toBe('team')
+  expect(document.activeElement).toBe(original)
+  expect(original.getAttribute('aria-current')).toBe('true')
 })
