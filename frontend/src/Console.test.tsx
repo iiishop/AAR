@@ -792,9 +792,7 @@ it.each(['schema', 'digest', 'command', 'subject'])(
 )
 
 it('marks only changed fields and clears a reverted draft without saving', async () => {
-  settings(async () =>
-    Response.json({ status: 'ok', values: { text: '原值' }, settingsRevision: 1 }),
-  )
+  settings(async () => Response.json({ status: 'ok', values: { text: '原值' }, settingsRevision: 1 }))
   await openSettings()
   const input = await screen.findByDisplayValue('原值')
   fireEvent.change(input, { target: { value: '修改' } })
@@ -819,7 +817,10 @@ it.each([false, true])(
       if (writes.length === 1) {
         values = { ...values, count: 9 }
         return Response.json(
-          { error: 'settings_conflict', current: { revision: 1, status: 'ok', values, settingsRevision } },
+          {
+            error: 'settings_conflict',
+            current: { revision: 1, status: 'ok', values, settingsRevision },
+          },
           { status: 409 },
         )
       }
@@ -1023,4 +1024,336 @@ it('renews an expired UI ticket without replaying a save or losing rapid edits',
   port.close()
   next.port.close()
   location.hash = ''
+})
+
+it('uses distribution order and default, then declared order, independently of renderer', async () => {
+  history.replaceState(null, '', '/')
+  const data = mount(vi.fn())
+  const entries = ['a', 'b', 'c', 'd'].map((id, i) => ({
+    id,
+    label: id,
+    contract: 'Manager.UI.Panel',
+    renderer: 'declarative',
+    panel: { order: [10, -2, 10, 500][i], description: 'page-' + id },
+  }))
+  const navigation = { defaultPanel: 'c', panelOrder: ['missing', 'd'] }
+  data['ports/console'] = { ports: [], contributions: entries, navigation }
+  await screen.findByText('page-c')
+  expect(screen.getByRole('navigation').querySelectorAll('a').length).toBe(5)
+  expect([...screen.getByRole('navigation').querySelectorAll('a')].map((a) => a.textContent)).toEqual([
+    'd',
+    'b',
+    'a',
+    'c',
+    '设置',
+  ])
+  navigation.defaultPanel = 'missing'
+  fireEvent.focus(window)
+  await screen.findByText('page-d')
+  entries.length = 0
+  fireEvent.focus(window)
+  await screen.findByRole('heading', { name: '宿主恢复' })
+})
+
+it('keeps disabled panel links distinct from recovery', async () => {
+  history.replaceState(null, '', '#/canvas')
+  const data = mount(vi.fn())
+  data['plugins/graph'] = { subjectId: 'subject', packages: [], bindings: [] }
+  await screen.findByText('此面板已不可用')
+  expect(screen.getByRole('main').querySelector('a')?.hash).toBe('#recovery')
+  expect(screen.queryByText('配置恢复')).toBeNull()
+  history.replaceState(null, '', '/')
+})
+
+it.each([
+  'mixed',
+  'offline',
+  'subject',
+  'digest',
+  'grants',
+  'binding',
+  'logout',
+  'priority',
+  'implicit mixed',
+  'navigate',
+])('restores a suspended panel draft only under the same authority (%s)', async (mode) => {
+  history.replaceState(
+    null,
+    '',
+    ['priority', 'implicit mixed', 'navigate'].includes(mode) ? '/' : '#/demo%2Fp%2Fui',
+  )
+  const target = 'demo/p/ui'
+  const launchToken = 'A'.repeat(64)
+  const post = vi.fn(async (path: string) => {
+    if (path === '/api/auth/logout') return Response.json({ authenticated: false })
+    return Response.json({
+      target,
+      launchToken,
+      launchId: 'demo',
+      kind: 'panel',
+      digest: 'abc',
+      entryUrl: '/api/plugin-ui/' + launchToken + '/__aar_host__.html',
+    })
+  })
+  const data = mount(post)
+  const pkg = {
+    relativePath: 'demo',
+    manifest: { pluginId: 'demo', name: 'Demo', parts: [] },
+    trusted: true,
+    effective: true,
+    grants: ['ui.execute', 'read', 'manage'],
+    digest: 'abc',
+  }
+  const graph = {
+    subjectId: 'subject',
+    revision: 1,
+    packages: [pkg],
+    bindings: [{ from: 'host.console/m/read', to: 'demo/p/read' }],
+    console: { pluginId: 'host.console', parts: [] },
+  }
+  data['plugins/graph'] = graph
+  data['ports/console'] = {
+    ports: [],
+    contributions: [
+      {
+        id: target,
+        pluginId: 'demo',
+        contract: 'Manager.UI.Panel',
+        renderer: 'plugin-ui',
+        label: '独立面板',
+      },
+    ],
+  }
+  async function handshake() {
+    const frame = await waitFor(() => {
+      const el = document.querySelector('iframe')!
+      expect(el?.contentWindow).toBeTruthy()
+      return el
+    })
+    const send = vi.spyOn(frame.contentWindow!, 'postMessage')
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: frame.contentWindow,
+        origin: 'null',
+        data: { type: 'aar:ready', launchId: 'demo' },
+      }),
+    )
+    const [init, , ports] = send.mock.calls[0] as unknown as [{ draft?: string }, string, MessagePort[]]
+    const port = ports![0] as MessagePort
+    port.postMessage({ type: 'aar:mounted' })
+    return { frame, init, port }
+  }
+  const first = await handshake()
+  first.port.postMessage({ type: 'aar:dirty', dirty: true, draft: 'local' })
+  await waitFor(() => expect(first.frame.dataset.dirty).toBe('true'))
+  if (mode === 'priority' || mode === 'implicit mixed') {
+    const ports = data['ports/console'] as { contributions: unknown[] }
+    ports.contributions.push(homePanel)
+    if (mode === 'priority') {
+      fireEvent.focus(window)
+      await screen.findByRole('link', { name: homePanel.label })
+      expect(document.querySelector('iframe')).toBe(first.frame)
+      expect(first.frame.dataset.routeDirty).toBe('true')
+      return
+    }
+  }
+  if (mode === 'navigate') {
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+    vi.stubGlobal('confirm', confirm)
+    await moveTo('#/demo%2Fp%2Fui')
+    expect(confirm).not.toHaveBeenCalled()
+    expect(document.querySelector('iframe')).toBe(first.frame)
+    await moveTo('#settings')
+    expect(location.hash).toBe('#/demo%2Fp%2Fui')
+    expect(document.querySelector('iframe')).toBe(first.frame)
+    await moveTo('#settings')
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(document.querySelector('[data-route-dirty=true]')).toBeNull()
+    await moveTo('#/demo%2Fp%2Fui')
+    expect((await handshake()).init.draft).toBeUndefined()
+    history.replaceState(null, '', '/')
+    return
+  }
+  if (mode === 'offline') fireEvent(window, new Event('offline'))
+  else {
+    data['host/panels'] = { revision: 2, panels: [] }
+    fireEvent.focus(window)
+  }
+  await waitFor(() => expect(document.querySelector('iframe')).toBeNull())
+  expect(document.querySelector('[data-dirty=true]')).toBeTruthy()
+  if (mode === 'implicit mixed' || mode === 'mixed') {
+    expect(document.querySelector('#credentials')).toBeNull()
+    expect(document.querySelector('[data-route-dirty=true]')).toBeTruthy()
+  }
+  if (mode === 'logout') {
+    vi.stubGlobal('confirm', () => true)
+    fireEvent.click(screen.getByText('退出登录'))
+    await screen.findByLabelText('管理令牌')
+    expect(document.querySelector('[data-dirty=true]')).toBeNull()
+  } else {
+    const status = data['host/status'] as { config: typeof config; subjectId: string }
+    status.config = { ...config, revision: 2 }
+    data['host/panels'] = { revision: 2, panels: [] }
+    if (mode === 'subject') status.subjectId = graph.subjectId = 'other'
+    if (mode === 'digest') pkg.digest = 'changed'
+    if (mode === 'grants') pkg.grants.pop()
+    if (mode === 'binding') graph.bindings = []
+    if (mode === 'offline') fireEvent.click(screen.getByText('重新连接'))
+    else fireEvent.focus(window)
+    if (mode === 'digest') {
+      await screen.findByText('重新加载')
+      pkg.digest = 'abc'
+      fireEvent.focus(window)
+    }
+    const next = await handshake()
+    expect(next.init.draft).toBe(
+      ['offline', 'mixed', 'implicit mixed'].includes(mode) ? 'local' : undefined,
+    )
+    expect(post.mock.calls.every(([url]) => url === '/api/ports/ui-launch')).toBe(true)
+  }
+  history.replaceState(null, '', '/')
+})
+
+it('only folds the safe-mode catalog diagnostic into the existing recovery guidance', async () => {
+  history.replaceState(null, '', '/#recovery')
+  const data = mount(vi.fn())
+  Object.assign(data['host/status'] as object, {
+    config: { ...config, safeMode: true },
+    diagnostics: [
+      { code: 'safe_mode', message: 'Plugin catalog unavailable.' },
+      { code: 'other', message: '独立故障' },
+    ],
+  })
+  await screen.findByText(/安全模式已开启/)
+  screen.getByText('独立故障')
+  expect(screen.queryByText('Plugin catalog unavailable.')).toBeNull()
+  history.replaceState(null, '', '/')
+})
+
+const homePanel = {
+  id: 'home/main/page',
+  contract: 'Manager.UI.Panel',
+  label: '首页',
+  renderer: 'declarative',
+  panel: { order: 1, description: '首页内容' },
+}
+
+async function moveTo(hash: string) {
+  await act(async () => {
+    history.replaceState(null, '', '/' + hash)
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+  })
+}
+
+it.each(['peer', 'local', 'rescan', 'subject', 'logout'])(
+  'pins an implicit recovery draft across %s until explicit navigation or identity reset',
+  async (mode) => {
+    history.replaceState(null, '', '/')
+    const safe = ['peer', 'local'].includes(mode)
+    let revision = 1
+    const data = mount(async (path, options) => {
+      if (path === '/api/auth/logout') return Response.json({ authenticated: false })
+      if (path === '/api/host/rescan') return Response.json(data['host/status'])
+      const credentials = JSON.parse(String(options.body)).credentials ?? [credential]
+      const next = { ...config, revision: ++revision, credentials }
+      Object.assign(data['host/status'] as object, { config: next })
+      data['host/panels'] = { revision, panels: [] }
+      return Response.json(next)
+    })
+    const status = data['host/status'] as { config: typeof config; subjectId: string }
+    status.config = { ...config, safeMode: safe }
+    fireEvent.change(await screen.findByDisplayValue('初始'), { target: { value: '本地' } })
+    data['ports/console'] = { ports: [], contributions: [homePanel] }
+    if (mode === 'subject') status.subjectId = 'other'
+    if (mode === 'peer') {
+      status.config = { ...config, revision: ++revision }
+      data['host/panels'] = { revision, panels: [] }
+    }
+    if (mode === 'local') fireEvent.click(screen.getByText('退出安全模式'))
+    else if (mode === 'rescan') fireEvent.click(screen.getByText('重新扫描'))
+    else fireEvent.focus(window)
+    await screen.findByRole('link', { name: '首页' })
+    if (mode === 'subject') {
+      await screen.findByText('首页内容')
+      expect(document.querySelector('[data-dirty=true]')).toBeNull()
+      return
+    }
+    screen.getByDisplayValue('本地')
+    expect(document.querySelector('#credentials')?.getAttribute('data-route-dirty')).toBe('true')
+    if (mode === 'logout') {
+      vi.stubGlobal('confirm', () => true)
+      fireEvent.click(screen.getByText('退出登录'))
+      await screen.findByLabelText('管理令牌')
+      expect(document.querySelector('[data-dirty=true]')).toBeNull()
+      return
+    }
+    if (safe) {
+      screen.getByText(/草稿基于修订 1/)
+      screen.getByText('初始')
+      expect((screen.getByText('保存配置') as HTMLButtonElement).disabled).toBe(true)
+      fireEvent.click(screen.getByText(mode === 'peer' ? '使用服务端版本' : '保留草稿并更新基准'))
+      if (mode === 'local') {
+        fireEvent.click(screen.getByText('保存配置'))
+        await screen.findByText(/已发布修订 3/)
+      }
+    } else fireEvent.click(screen.getByText('放弃草稿'))
+    expect(document.querySelector('[data-route-dirty=true]')).toBeNull()
+    screen.getByRole('heading', { name: '宿主恢复' })
+    expect(location.hash).toBe('')
+    await moveTo('#/home%2Fmain%2Fpage')
+    await screen.findByText('首页内容')
+    history.replaceState(null, '', '/')
+  },
+)
+
+it('normalizes recovery without prompting, cancels leaving and discards only on confirmation', async () => {
+  history.replaceState(null, '', '/')
+  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+  vi.stubGlobal('confirm', confirm)
+  const data = mount(vi.fn())
+  data['plugins/graph'] = { subjectId: 'subject', packages: [], bindings: [], gaps: [] }
+  fireEvent.change(await screen.findByDisplayValue('初始'), { target: { value: '本地' } })
+  await moveTo('#recovery')
+  expect(confirm).not.toHaveBeenCalled()
+  await moveTo('#settings')
+  expect(confirm).toHaveBeenCalledTimes(1)
+  expect(location.hash).toBe('#recovery')
+  screen.getByDisplayValue('本地')
+  await moveTo('#settings')
+  expect(confirm).toHaveBeenCalledTimes(2)
+  expect(document.querySelector('#credentials')).toBeNull()
+  await moveTo('#recovery')
+  screen.getByDisplayValue('初始')
+  history.replaceState(null, '', '/')
+})
+
+it('keeps a recovery draft started while safe mode hides an explicitly linked panel', async () => {
+  history.replaceState(null, '', '#/home%2Fmain%2Fpage')
+  const data = mount(vi.fn())
+  const status = data['host/status'] as { config: typeof config }
+  status.config = { ...config, safeMode: true }
+  fireEvent.change(await screen.findByDisplayValue('初始'), { target: { value: '待确认' } })
+  status.config = { ...config, revision: 2 }
+  data['host/panels'] = { revision: 2, panels: [] }
+  data['ports/console'] = { ports: [], contributions: [homePanel] }
+  fireEvent.focus(window)
+  await screen.findByRole('link', { name: '首页' })
+  screen.getByDisplayValue('待确认')
+  screen.getByText(/草稿基于修订 1/)
+  history.replaceState(null, '', '/')
+})
+
+it('guards back from explicit recovery to a different implicit default', async () => {
+  history.replaceState(null, '', '/')
+  history.pushState(null, '', '#recovery')
+  const confirm = vi.fn().mockReturnValue(false)
+  vi.stubGlobal('confirm', confirm)
+  const data = mount(vi.fn())
+  data['ports/console'] = { ports: [], contributions: [homePanel] }
+  fireEvent.change(await screen.findByDisplayValue('初始'), { target: { value: '本地' } })
+  history.back()
+  await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1))
+  expect(location.hash).toBe('#recovery')
+  screen.getByDisplayValue('本地')
+  history.replaceState(null, '', '/')
 })

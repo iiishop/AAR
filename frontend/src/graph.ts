@@ -13,7 +13,12 @@ export type Contribution = {
   fault?: string
   renderer?: string
   pluginId: string
-  panel?: { ui?: UiBundle; description?: string; sections?: { title: string; text: string }[] }
+  panel?: {
+    order?: number
+    ui?: UiBundle
+    description?: string
+    sections?: { title: string; text: string }[]
+  }
   page?: { ui?: UiBundle; fields: Field[]; title: string }
 }
 export type Port = {

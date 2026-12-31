@@ -30,6 +30,7 @@ export type Panel = {
   fault: string | null
 }
 export type Ports = {
+  navigation?: { defaultPanel?: string | null; panelOrder?: string[] | null }
   ports: { contract: string; direction: string; min: number; max: number | null }[]
   contributions: Contribution[]
 }

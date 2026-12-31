@@ -22,7 +22,12 @@ it('retries a failed health check through the same origin', async () => {
   await screen.findByText('已连接')
   screen.getByText(health.version)
   screen.getByText(health.utcTime)
+  // The health footer renders before Access checks the existing session.
+  const login = await screen.findByRole('button', { name: '登录' })
+  expect(login.hasAttribute('disabled')).toBe(false)
   expect(request).toHaveBeenCalledTimes(3)
+  expect(request).toHaveBeenNthCalledWith(1, '/api/health', expect.anything())
+  expect(request).toHaveBeenNthCalledWith(2, '/api/health', expect.anything())
   expect(request).toHaveBeenNthCalledWith(3, '/api/auth/session', expect.anything())
   expect(request).toHaveBeenCalledWith('/api/health', expect.anything())
 })

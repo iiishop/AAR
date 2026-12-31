@@ -8,6 +8,7 @@ namespace Aar.Daemon;
 internal sealed partial class PluginHost(HostPaths paths, HostStore store, ILogger<PluginHost>? logger = null)
     : IPluginCatalogProvider, IHostPortDispatcher
 {
+    public Distribution Distribution { get; } = Distribution.Load(paths);
     readonly object gate = new();
     readonly Dictionary<string, Loaded> loaded = [];
     Packages packages = new();
@@ -84,16 +85,7 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store, ILogg
         var committed = (AssemblyGraph)WithAssembly((id, state) =>
         {
             if (subject != id) { SuspendAll(); subject = id; }
-            if (!state.Bootstrapped)
-            {
-                foreach (var p in found.Found.Where(p => Packages.Preinstalled(p) && !found.Conflict(p)))
-                    state.Plugins.TryAdd(p.Id, new Installation
-                    {
-                        InstalledDigest = p.Digest, InstalledVersion = p.Manifest.Version,
-                        TrustedDigest = p.Digest, Grants = p.Manifest.Permissions, Enabled = true
-                    });
-                state.Bootstrapped = true;
-            }
+            Distribution.Bootstrap(found, state);
             if (startup)
             {
                 var plan = new AssemblyGraph(found, state, loaded, [], planning: true);
@@ -149,18 +141,18 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store, ILogg
         lock (gate)
         {
             Refresh();
-            return (Catalog)WithAssembly((id, state) =>
-            {
-                var graph = new AssemblyGraph(packages, state, loaded, []);
-                return new Catalog(graph.Contributions.Select(p => new Contribution(p.Key, p.Port.Contract,
-                    p.Port.Panel?.Title ?? p.Port.Page?.Title ?? p.Port.Id,
-                    Renderer: p.Port.Panel?.Renderer ?? "declarative", PluginId: p.Plugin,
-                    Panel: p.Port.Panel, Page: p.Port.Page)).ToArray(), [..packages.Errors,
-                    ..packages.Found.Where(packages.Conflict).Select(p=>new Diagnostic("conflict",p.RelativePath))],
-                    RecoveryPanels(graph, state));
-            });
+            return (Catalog)WithAssembly((_, state) =>
+                BuildCatalog(new AssemblyGraph(packages, state, loaded, []), state));
         }
     }
+
+    Catalog BuildCatalog(AssemblyGraph graph, AssemblyState state) =>
+        new(graph.Contributions.Select(p => new Contribution(p.Key, p.Port.Contract,
+            p.Port.Panel?.Title ?? p.Port.Page?.Title ?? p.Port.Id,
+            Renderer: p.Port.Panel?.Renderer ?? "declarative", PluginId: p.Plugin,
+            Panel: p.Port.Panel, Page: p.Port.Page)).ToArray(), [..packages.Errors,
+            ..packages.Found.Where(packages.Conflict).Select(p=>new Diagnostic("conflict",p.RelativePath))],
+            RecoveryPanels(graph, state));
 
     public object Graph()
     {

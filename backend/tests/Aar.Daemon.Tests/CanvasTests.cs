@@ -17,14 +17,13 @@ public partial class PluginTests
     public async Task CanvasDefaultsOnlyTrustExactBundledPackages()
     {
         Preload();
-        var status = Manifest("plugins/official/manager/status");
-        Write("status", status);
+        CopyStatus();
         Write("third", Package("third"));
         Start();
         await Authenticate();
         var menu = await Menu();
         Assert.Equal(2, menu.Count);
-        Assert.Contains(menu, c => c!["renderer"]!.ToString() == "host-status");
+        Assert.Contains(menu, c => c!["renderer"]!.ToString() == "plugin-ui");
         Assert.Contains(menu, c => c!["renderer"]!.ToString() == "plugin-canvas");
         Assert.False(Flag(Node(await Get(Graph), "third"), "trusted"));
         await Post(Commit, Edit(await Get(Graph), new { kind = "uninstall", pluginId = CanvasId }));
@@ -158,7 +157,7 @@ public partial class PluginTests
         Start();
         await Authenticate();
         var source = Manifest("plugins/official/manager/canvas");
-        foreach (var bad in new[] { "other", "PLUGIN-CANVAS", "https://example.invalid", "<script>" })
+        foreach (var bad in new[] { "host-status", "other", "PLUGIN-CANVAS", "https://example.invalid", "<script>" })
             await Stage("aar-plugin.json", source.Replace("plugin-canvas", bad), 400);
         await Stage("aar-plugin.json", source.Replace("output", "input"), 400);
         await Stage("aar-plugin.json", source.Replace("Manager.UI.Panel", "Other"), 400);
@@ -169,6 +168,7 @@ public partial class PluginTests
     [Fact]
     public async Task CanvasRecoveryRollsBackHostAndGraphOnStartupCycle()
     {
+        CopyStatus();
         var panel = JsonNode.Parse(Manifest("plugins/official/manager/canvas"))!["parts"]![0]!["ports"]![0]!;
         Write("a", Package("a", [panel, Port("out", "output", "X", true, 0), Port("in", "input", "Y", false, 0)]));
         Write("b", Package("b", [Port("out", "output", "Y", true, 0), Port("in", "input", "X", false, 0)]));
@@ -181,6 +181,11 @@ public partial class PluginTests
         var error = await Post(PanelList + "/a%2Fmain%2Fpanel/enable",
             new { expectedSubjectId, expectedRevision = before["revision"], changeId = Guid.NewGuid() }, 409);
         Assert.Equal("startup_cycle", error["error"]!.ToString());
+        var viaUi = await Post(Call, new { launchToken = await LaunchUi(StatusPanel), contract = StatusCommand,
+            operation = "toggle-panel", expectedSubjectId, expectedRevision = before["revision"], changeId = Guid.NewGuid(),
+            payload = new { panelId = "a/main/panel", enabled = true } }, 409);
+        Assert.Equal("startup_cycle", viaUi["error"]!.ToString());
+        Assert.NotEmpty(viaUi["cycle"]!.AsArray());
         Assert.True(JsonNode.DeepEquals(before, await Get(PanelList)));
         Assert.True(JsonNode.DeepEquals(graph, await Get(Graph)));
     }

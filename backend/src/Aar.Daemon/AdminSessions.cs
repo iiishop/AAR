@@ -3,13 +3,14 @@ using System.Text;
 
 namespace Aar.Daemon;
 
-internal record HostPaths(string Data, string Plugins)
+internal record HostPaths(string Data, string Plugins, string? DistributionPath = null)
 {
     public string Database => Path.Combine(Data, "host.db");
 
     public static HostPaths From(IConfiguration settings) => new(
         Path.GetFullPath(settings["AAR_DATA_DIR"] ?? Path.Combine(AppContext.BaseDirectory, "data")),
-        Path.GetFullPath(settings["AAR_PLUGINS_DIR"] ?? Path.Combine(AppContext.BaseDirectory, "plugins")));
+        Path.GetFullPath(settings["AAR_PLUGINS_DIR"] ?? Path.Combine(AppContext.BaseDirectory, "plugins")),
+        settings["AAR_DISTRIBUTION_CONFIG"]);
 }
 
 internal sealed class AdminSessions

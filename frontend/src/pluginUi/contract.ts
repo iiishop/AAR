@@ -1,5 +1,14 @@
-import type { SettingsResult, SettingsValues } from '../api'
-import type { Field } from '../graph'
+import type {
+  Config,
+  Credential,
+  Panel,
+  Status,
+  Ports,
+  Rejection,
+  SettingsResult,
+  SettingsValues,
+} from '../api'
+import type { Graph, Field } from '../graph'
 
 export type UiBundle = { entry: string; styles?: string[]; root?: string }
 export type SettingsHostState = {
@@ -20,10 +29,35 @@ export type AarPluginUiContext = {
   kind: 'panel' | 'settings'
   subjectId: string
   revision: number
+  configRevision?: number
+  hostInputs?: string[]
   settings?: SettingsHostState
 }
-export type SettingsQuery = { operation: 'get'; targetPort?: string }
+export type StatusSnapshot = {
+  status: Status
+  panels: { revision: number | null; panels: Panel[] }
+  ports: Ports
+  gaps: Graph['gaps']
+  conflicts: { pluginId: string; relativePath: string }[]
+}
+type StatusQuery = { contract: 'Host.Status.Query'; operation: 'snapshot'; targetPort?: string }
+type Rescan = { contract: 'Host.Status.Command'; operation: 'rescan'; targetPort?: string }
+type Change = {
+  contract: 'Host.Status.Command'
+  targetPort?: string
+  expectedSubjectId: string
+  expectedRevision: number
+  changeId: string
+} & (
+  | { operation: 'toggle-panel'; payload: { panelId: string; enabled: boolean } }
+  | { operation: 'save-credentials'; payload: { credentials: Credential[] } }
+  | { operation: 'set-safe-mode'; payload: { enabled: boolean } }
+  | { operation: 'restore-last-good'; payload: { confirm: true } }
+)
+export type StatusCall = StatusQuery | Rescan | Change
+export type SettingsQuery = { contract?: 'Host.Management.Query'; operation: 'get'; targetPort?: string }
 export type SettingsCommand = {
+  contract?: 'Host.Management.Command'
   operation: 'save'
   targetPort?: string
   payload: SettingsValues
@@ -33,7 +67,7 @@ export type SettingsCommand = {
   changeId: string
 }
 type PortRequest = { targetPort: string; operation: string; payload?: unknown }
-export type Query = SettingsQuery | PortRequest
+export type Query = SettingsQuery | (PortRequest & { contract?: 'Host.Management.Query' })
 export type Command =
   | SettingsCommand
   | (PortRequest & Partial<Omit<SettingsCommand, 'operation' | 'targetPort' | 'payload'>>)
@@ -46,6 +80,9 @@ export interface AarPluginUiHost {
   readonly context: AarPluginUiContext
   subscribe(listener: (event: UiEvent) => void): () => void
   ports: {
+    query(params: StatusQuery): Promise<StatusSnapshot>
+    command(params: Rescan): Promise<Status>
+    command(params: Change): Promise<Config>
     query<T = SettingsResult>(params: Query): Promise<T>
     command<T = { status: 'saved'; settingsRevision: number }>(params: Command): Promise<T>
   }
@@ -58,7 +95,11 @@ export interface AarPluginUiHost {
     reload(): Promise<void>
     save(): Promise<void>
   }
+  panel: { readonly draft?: string; setDirty(dirty: boolean, draft?: string): void }
   navigation: {
+    openContribution(id: string): Promise<void>
+    openRecovery(): Promise<void>
+    reviewPlugin(pluginId: string): Promise<void>
     inspectPlugin(): Promise<void>
     requestFocusRecovery(): Promise<void>
   }
@@ -75,12 +116,19 @@ type Method = {
 export type FrameMessage =
   | { type: 'aar:ready'; launchId: string }
   | { type: 'aar:mounted' }
+  | { type: 'aar:dirty'; dirty: boolean; draft?: string }
   | { type: 'aar:resize'; height: number }
   | { type: 'aar:shortcut'; key: 'save' }
   | { type: 'aar:error'; message: string }
   | { type: 'aar:rpc'; id: string; method: Method; params: Record<string, unknown> }
 export type HostMessage =
-  | { type: 'aar:init'; launchId: string; context: AarPluginUiContext }
+  | { type: 'aar:init'; launchId: string; draft?: string; context: AarPluginUiContext }
   | { type: 'aar:event'; event: UiEvent }
   | { type: 'aar:rpcResult'; id: string; ok: true; result: unknown }
-  | { type: 'aar:rpcResult'; id: string; ok: false; error: string }
+  | {
+      type: 'aar:rpcResult'
+      id: string
+      ok: false
+      error: string
+      details?: Pick<Rejection, 'status' | 'current' | 'cycle'>
+    }

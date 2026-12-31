@@ -1,9 +1,17 @@
 import { flushSync } from 'react-dom'
 import { useEffect, useState, type ReactNode } from 'react'
+import { Installer, useImport } from '../Install'
 import { Rejection } from '../api'
-import type { Contribution } from '../graph'
+import type { Contribution, Graph } from '../graph'
 import type { Host } from '../useHost'
-import type { AarPluginUiContext, Command, Query, SettingsCommand, SettingsQuery } from './contract'
+import type {
+  AarPluginUiContext,
+  Command,
+  Query,
+  StatusCall,
+  SettingsCommand,
+  SettingsQuery,
+} from './contract'
 
 type Ticket = Pick<AarPluginUiContext, 'target' | 'kind'> & {
   digest: string
@@ -12,6 +20,16 @@ type Ticket = Pick<AarPluginUiContext, 'target' | 'kind'> & {
   entryUrl: string
 }
 type CallArgs =
+  | [
+      contract: 'Host.Status.Query',
+      params: Extract<StatusCall, { operation: 'snapshot' }>,
+      signal: AbortSignal,
+    ]
+  | [
+      contract: 'Host.Status.Command',
+      params: Exclude<StatusCall, { operation: 'snapshot' }>,
+      signal: AbortSignal,
+    ]
   | [contract: 'Host.Management.Query', params: Query, signal: AbortSignal]
   | [contract: 'Host.Management.Command', params: Command, signal: AbortSignal]
   // useSettings calls the current page directly without a port contract.
@@ -20,6 +38,26 @@ export type Launch = {
   ticket: Ticket
   call: <T>(...args: CallArgs) => Promise<T>
   fail: () => void
+  navigate: (method: string, id?: string) => void
+}
+
+// Both ticket lifetime and any in-memory panel draft follow the same authority.
+export function launchScope(graph: Graph | null | undefined, pluginId: string, target: string) {
+  const pkg = graph?.packages.find((p) => p.manifest.pluginId === pluginId && !p.conflict)
+  if (!graph || !pkg?.trusted || !pkg.effective || !pkg.grants.includes('ui.execute')) return
+  const prefix = pluginId + '/'
+  const bindings = graph.bindings.filter(
+    (link) => link.from.startsWith(prefix) || link.to.startsWith(prefix),
+  )
+  const key = JSON.stringify([
+    graph.subjectId,
+    pluginId,
+    target,
+    pkg.digest,
+    [...pkg.grants].sort(),
+    bindings.map(({ from, to }) => JSON.stringify([from, to])).sort(),
+  ])
+  return { key, digest: pkg.digest }
 }
 
 export function PluginLaunch({
@@ -31,28 +69,16 @@ export function PluginLaunch({
   item: Contribution
   children: (launch: Launch) => ReactNode
 }) {
-  const pkg = host.view?.graph?.packages.find(
-    (p) => p.manifest.pluginId === item.pluginId && !p.conflict,
-  )
+  const scope = launchScope(host.view?.graph, item.pluginId, item.id)
   if (host.stale) return null
-  if (
-    !pkg?.trusted ||
-    !pkg.effective ||
-    !pkg.grants.includes('ui.execute') ||
-    host.view?.status.config?.safeMode
-  )
+  if (!scope || host.view?.status.config?.safeMode)
     return <aside role="alert">插件界面未获授权，请核对连接与权限。</aside>
-  // Drop plugin-local data when a previously readable port goes away.
-  const prefix = item.pluginId + '/'
-  const bindings = host.view?.graph?.bindings.filter(
-    (link) => link.from.startsWith(prefix) || link.to.startsWith(prefix),
-  )
   return (
     <Session
-      key={JSON.stringify([item.id, pkg.digest, pkg.grants, bindings])}
+      key={scope.key}
       host={host}
       target={item.id}
-      digest={pkg.digest}
+      digest={scope.digest}
       kind={item.page ? 'settings' : 'panel'}
     >
       {children}
@@ -70,6 +96,7 @@ function Session({
   host: Host
   children: (launch: Launch) => ReactNode
 }) {
+  const review = useImport(host)
   const [attempt, retry] = useState(0)
   const [failed, setFailed] = useState(false)
   const [ticket, setTicket] = useState<Ticket>()
@@ -133,7 +160,9 @@ function Session({
         : call<T>('Host.Management.Query', params, signal)
     }
     const [contract, params, signal] = args
-    const serializeWrite = contract === 'Host.Management.Command' && params.operation === 'save'
+    const statusWrite = contract === 'Host.Status.Command'
+    const serializeWrite =
+      statusWrite || (contract === 'Host.Management.Command' && params.operation === 'save')
     try {
       return await host.call<T>(
         'ports/ui-call',
@@ -149,7 +178,33 @@ function Session({
       if (!signal.aborted && error instanceof Rejection && error.message === 'ui_launch_invalid')
         flushSync(restart)
       throw error
+    } finally {
+      if (statusWrite && !signal.aborted) await host.refresh()
     }
   }
-  return children({ ticket, call, fail: () => setFailed(true) })
+  function navigate(method: string, id?: string) {
+    if (method === 'navigation.openRecovery') {
+      location.hash = '#recovery'
+      return
+    }
+    if (!id || host.stale || review.item) throw new Error()
+    if (
+      method === 'navigation.openContribution' &&
+      host.view?.ports?.contributions.some((c) => c.id === id)
+    ) {
+      location.hash = '#/' + encodeURIComponent(id)
+      return
+    }
+    const pkg = host.view?.graph?.packages.find((p) => p.manifest.pluginId === id && !p.conflict)
+    if (method !== 'navigation.reviewPlugin' || !pkg || host.busy) throw new Error()
+    review.setItem(pkg)
+  }
+  return (
+    <>
+      {children({ ticket, call, navigate, fail: () => setFailed(true) })}
+      {review.item && (
+        <Installer host={host} state={review} done={() => void host.refresh()} locate={() => {}} />
+      )}
+    </>
+  )
 }

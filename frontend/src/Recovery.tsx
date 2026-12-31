@@ -23,6 +23,7 @@ import { reason, setting } from './graph'
 import { Installer, ImportButtons, useImport } from './Install'
 
 const help: Record<string, string> = {
+  distribution_invalid: '发行配置无效，未自动信任预装包。请检查配置文件和路径后重启。',
   plugins_missing: '插件目录不存在。创建目录后可重新扫描，空宿主可正常运行。',
   plugins_empty: '暂无已连接的页面。',
   scan_failed: '扫描失败，请检查插件目录后重新扫描。',
@@ -37,10 +38,12 @@ export function Recovery({
   host,
   open,
   title,
+  onDraftStart,
 }: {
   host: Host
   open: (id: string) => void
   title: string
+  onDraftStart: () => void
 }) {
   const { view, busy, stale, message, backup, run, publish } = host
   const state = useImport(host)
@@ -247,12 +250,17 @@ export function Recovery({
                   <code>{status.subjectId ?? '不可用'}</code>
                 </dd>
               </dl>
-              {status.diagnostics.map(({ code, message }, index) => (
-                <div className={'diagnostic ' + (code.startsWith('plugins_') ? '' : 'warn')} key={index}>
-                  {code.startsWith('plugins_') ? <InfoIcon /> : <TriangleAlert />}
-                  {help[code] ?? message}
-                </div>
-              ))}
+              {status.diagnostics
+                .filter((d) => !config?.safeMode || d.code !== 'safe_mode')
+                .map(({ code, message }, index) => (
+                  <div
+                    className={'diagnostic ' + (code.startsWith('plugins_') ? '' : 'warn')}
+                    key={index}
+                  >
+                    {code.startsWith('plugins_') ? <InfoIcon /> : <TriangleAlert />}
+                    {help[code] ?? message}
+                  </div>
+                ))}
               {config?.safeMode && (
                 <div className="diagnostic warn">
                   <ShieldCheck />
@@ -299,6 +307,7 @@ export function Recovery({
             {config && (
               <Credentials
                 key={status.subjectId}
+                onDraftStart={onDraftStart}
                 config={config}
                 locked={locked || !status.ready}
                 save={(credentials, accepted) => publish('config', { credentials }, accepted)}

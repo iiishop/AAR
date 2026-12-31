@@ -58,6 +58,7 @@ export function dispatch(
   if (!record(p)) return reject()
   if (method === 'ports.query' || method === 'ports.command') {
     const {
+      contract,
       targetPort,
       operation,
       payload,
@@ -69,6 +70,51 @@ export function dispatch(
     if (
       targetPort !== undefined &&
       (typeof targetPort !== 'string' || !targetPort.startsWith(context.pluginId + '/'))
+    )
+      return reject()
+    if (method === 'ports.query' && contract === 'Host.Status.Query' && operation === 'snapshot')
+      return launch.call(contract, { contract, operation, targetPort }, signal)
+    if (method === 'ports.command' && contract === 'Host.Status.Command') {
+      if (operation === 'rescan')
+        return launch.call(contract, { contract, operation, targetPort }, signal)
+      if (
+        expectedSubjectId !== context.subjectId ||
+        !revision(expectedRevision) ||
+        typeof changeId !== 'string' ||
+        !record(payload)
+      )
+        return reject()
+      const base = {
+        contract,
+        targetPort,
+        expectedSubjectId: context.subjectId,
+        expectedRevision,
+        changeId,
+      } as const
+      const { panelId, enabled, credentials, confirm } = payload
+      if (operation === 'toggle-panel' && typeof panelId === 'string' && typeof enabled === 'boolean')
+        return launch.call(contract, { ...base, operation, payload: { panelId, enabled } }, signal)
+      if (operation === 'set-safe-mode' && typeof enabled === 'boolean')
+        return launch.call(contract, { ...base, operation, payload: { enabled } }, signal)
+      if (operation === 'restore-last-good' && confirm === true)
+        return launch.call(contract, { ...base, operation, payload: { confirm } }, signal)
+      if (
+        operation === 'save-credentials' &&
+        Array.isArray(credentials) &&
+        credentials.length <= 256 &&
+        credentials.every(
+          (c) =>
+            record(c) &&
+            ['key', 'label', 'provider', 'referenceId'].every((k) => typeof c[k] === 'string'),
+        )
+      )
+        return launch.call(contract, { ...base, operation, payload: { credentials } }, signal)
+      return reject()
+    }
+    if (
+      contract !== undefined &&
+      contract !== 'Host.Management.Query' &&
+      contract !== 'Host.Management.Command'
     )
       return reject()
     if (
@@ -122,6 +168,11 @@ export function dispatch(
       )
     return reject()
   }
+  if (method === 'navigation.openRecovery') return launch.navigate(method)
+  if (method === 'navigation.openContribution' && typeof p.id === 'string')
+    return launch.navigate(method, p.id)
+  if (method === 'navigation.reviewPlugin' && typeof p.pluginId === 'string')
+    return launch.navigate(method, p.pluginId)
   if (method === 'navigation.inspectPlugin') return inspect()
   if (method === 'navigation.requestFocusRecovery')
     return document.querySelector<HTMLElement>('header a.restore')?.focus()

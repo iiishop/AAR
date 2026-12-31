@@ -1,5 +1,14 @@
 import { Info } from './Info'
-import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
+import {
+  Component,
+  lazy,
+  Suspense,
+  useLayoutEffect,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { LogOut, ShieldCheck, Settings2, SlidersHorizontal } from 'lucide-react'
 import { Brand } from './Brand'
 import { Recovery } from './Recovery'
@@ -7,7 +16,7 @@ import { useHost, type Access, type Host } from './useHost'
 import { Settings } from './Settings'
 import { connected, pagePackage, type Draft } from './useSettings'
 import { Frame } from './pluginUi/Frame'
-import { PluginLaunch } from './pluginUi/Launch'
+import { PluginLaunch, launchScope } from './pluginUi/Launch'
 import { useLayout } from './Layout'
 import { setting, type Contribution, type Graph } from './graph'
 
@@ -28,8 +37,8 @@ class Boundary extends Component<{ children: ReactNode }> {
   }
 }
 const href = (id: string) => '#/' + encodeURIComponent(id)
-const rank = (c: Contribution) =>
-  c.contract === setting ? 3 : c.renderer === 'plugin-canvas' ? 0 : c.renderer === 'host-status' ? 1 : 2
+const isPanel = (c: Contribution) => c.contract === 'Manager.UI.Panel'
+const isCanvas = (c: Contribution) => isPanel(c) && c.renderer === 'plugin-canvas'
 function Navigation({
   lastPage,
   items,
@@ -126,18 +135,49 @@ function Shell({ host }: { host: Host }) {
   const [impacted, setImpacted] = useState<string[]>([])
   const [lastPage, setLastPage] = useState<string>()
   const [hash, setHash] = useState(location.hash)
+  const [pinnedRoute, setPinnedRoute] = useState<string>()
+  const [editedPanel, setEditedPanel] = useState<string>()
   const [checking, setChecking] = useState(false)
   const [focus, setFocus] = useState<string>()
   const g = host.view?.graph
+  const navigation = host.view?.ports?.navigation
+  const priority = new Map(navigation?.panelOrder?.map((id, i) => [id, i]))
   const items = (host.view?.ports?.contributions ?? [])
     .filter(
       (c) =>
         c.contract === 'Manager.UI.Panel' ||
         (c.contract === setting && c.page && g && pagePackage(g, c.id, c.pluginId)),
     )
-    .sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id))
-  const canvas = items.find((c) => rank(c) === 0)
-  const route = hash || (canvas ? href(canvas.id) : '#recovery')
+    .sort(
+      (a, b) =>
+        (priority.get(a.id) ?? Infinity) - (priority.get(b.id) ?? Infinity) ||
+        (a.panel?.order ?? 100) - (b.panel?.order ?? 100) ||
+        (a.id === b.id ? 0 : a.id < b.id ? -1 : 1),
+    )
+  const canvas = items.find(isCanvas)
+  const home = items.find((c) => isPanel(c) && c.id === navigation?.defaultPanel) ?? items.find(isPanel)
+  const defaultRoute = home ? href(home.id) : '#recovery'
+  const route = hash || pinnedRoute || defaultRoute
+  const previous = useRef(hash)
+  const routes = useRef({ route, defaultRoute })
+  useLayoutEffect(() => {
+    routes.current = { route, defaultRoute }
+  }, [route, defaultRoute])
+  // Once editing starts, only a deliberate navigation may change this landing.
+  function pinRoute() {
+    setEditedPanel(route)
+    if (!hash) setPinnedRoute(route)
+  }
+  function pinRecovery() {
+    // A panel deep link can temporarily be displaying recovery in safe mode.
+    // Editing there makes recovery the active view, even after plugins return.
+    if (!hash) setPinnedRoute('#recovery')
+    else if (hash !== '#recovery') {
+      previous.current = '#recovery'
+      history.replaceState(history.state, '', previous.current)
+      setHash(previous.current)
+    }
+  }
   const current =
     route === '#settings'
       ? items.find((c) => c.contract === setting)
@@ -148,17 +188,38 @@ function Shell({ host }: { host: Host }) {
       if (route === '#settings') location.replace(href(current.id))
     }
   }, [current?.id, route])
-  const showCanvas = !!(current && rank(current) === 0 && g)
+  const showCanvas = !!(current && isCanvas(current) && g)
+  const suspendedPanel =
+    editedPanel === route &&
+    route !== '#recovery' &&
+    host.view?.status.ready &&
+    !host.view.status.config?.safeMode &&
+    (!host.view?.ports || !g)
   const showHost =
-    route === '#recovery' || (current && rank(current) === 1) || !host.view?.ports || (!g && !current)
+    route === '#recovery' ||
+    !host.view?.ports ||
+    (!g && (!current || isCanvas(current) || current.renderer === 'plugin-ui'))
   const open = (id: string) => {
     location.hash = href(id)
   }
   useEffect(() => {
     let generation = 0
     const change = async () => {
+      if (location.hash === previous.current) return
+      const target = location.hash || routes.current.defaultRoute
+      const same = target === routes.current.route
+      const dirty = !!document.querySelector('[data-route-dirty=true]')
+      if (!same && dirty && !confirm('离开会丢弃当前页面中未保存的草稿，确定离开？')) {
+        history.replaceState(null, '', location.pathname + location.search + previous.current)
+        return
+      }
+      previous.current = location.hash
+      setHash(previous.current)
+      // Back may normalize an explicit link to an empty hash while still editing.
+      setPinnedRoute(same && dirty && !previous.current ? target : undefined)
+      if (same) return
+      setEditedPanel(undefined)
       const ticket = ++generation
-      setHash(location.hash)
       setChecking(true)
       await host.refresh()
       if (ticket === generation) setChecking(false)
@@ -175,15 +236,7 @@ function Shell({ host }: { host: Host }) {
   }, [])
   useEffect(() => {
     if (!showCanvas) setFocus(undefined)
-    if (
-      !checking &&
-      host.view?.ports &&
-      !current &&
-      hash.startsWith('#/') &&
-      host.view.panels?.some((p) => href(p.panelId) === hash && p.renderer === 'plugin-canvas')
-    )
-      location.replace('#recovery')
-  }, [showCanvas, hash, checking])
+  }, [showCanvas])
   return (
     <>
       <header className="line">
@@ -220,9 +273,15 @@ function Shell({ host }: { host: Host }) {
           </button>
         </div>
       )}
-      {showHost ||
-      (!!current && !g && (rank(current) !== 2 || current.renderer === 'plugin-ui')) ? (
-        <Recovery title={current?.label ?? '宿主恢复'} host={host} open={open} />
+      {suspendedPanel ? (
+        <main className="wrap">
+          <p role="status">正在核对面板状态…</p>
+          <button disabled={host.busy} onClick={() => host.run()}>
+            刷新状态
+          </button>
+        </main>
+      ) : showHost ? (
+        <Recovery title="宿主恢复" host={host} open={open} onDraftStart={pinRecovery} />
       ) : !current && route === '#settings' ? (
         <main className="wrap settingsHome">
           <h1 className="heading">设置</h1>
@@ -235,17 +294,23 @@ function Shell({ host }: { host: Host }) {
       ) : !current ? (
         <main className="wrap">
           <h1 className="heading">
-            {host.view?.panels?.some((p) => href(p.panelId) === route)
-              ? '此面板已不可用'
-              : '此设置页已不可用'}
+            {lastPage && href(lastPage) === route
+              ? '此设置页已不可用'
+              : host.view?.panels?.some((p) => href(p.panelId) === route)
+                ? '此面板已不可用'
+                : '此页面已不可用'}
           </h1>
-          <p>入口可能已断开、停用或撤权。请检查插件连接或打开宿主恢复。</p>
+          <p>
+            入口可能已断开、停用或撤权。请检查插件连接或<a href="#recovery">打开宿主恢复</a>。
+          </p>
         </main>
-      ) : rank(current) === 2 && current.renderer !== 'plugin-ui' ? (
+      ) : isPanel(current) && !isCanvas(current) && current.renderer !== 'plugin-ui' ? (
         <Panel item={current} />
       ) : null}
       {host.view && (
         <Workspace
+          route={route}
+          onDraftStart={pinRoute}
           setImpacted={setImpacted}
           graph={g}
           items={items}
@@ -265,6 +330,8 @@ function Shell({ host }: { host: Host }) {
   )
 }
 function Workspace({
+  route,
+  onDraftStart,
   setImpacted,
   host,
   graph,
@@ -276,6 +343,8 @@ function Workspace({
   inspect,
 }: {
   host: Host
+  route: string
+  onDraftStart: () => void
   setImpacted: (ids: string[]) => void
   graph?: Graph | null
   items: Contribution[]
@@ -341,7 +410,7 @@ function Workspace({
   return (
     <>
       <span hidden data-dirty={layout.dirty} />
-      {graph && current && rank(current) === 0 && (
+      {graph && current && isCanvas(current) && (
         <Boundary key={current.id}>
           <Suspense fallback={<div className="empty">加载画布…</div>}>
             <Canvas
@@ -356,29 +425,14 @@ function Workspace({
           </Suspense>
         </Boundary>
       )}
-      {graph && current?.renderer === 'plugin-ui' && !checking && (
-        <main className="wrap">
-          <h1 className="heading">{current.label}</h1>
-          <Boundary key={current.id}>
-            <PluginLaunch host={host} item={current}>
-              {(launch) => (
-                <Frame
-                  launch={launch}
-                  inspect={() => inspect(current.pluginId)}
-                  context={{
-                    target: current.id,
-                    pluginId: current.pluginId,
-                    label: current.label,
-                    kind: 'panel',
-                    subjectId: graph.subjectId,
-                    revision: graph.revision,
-                  }}
-                />
-              )}
-            </PluginLaunch>
-          </Boundary>
-        </main>
-      )}
+      <PluginPanel
+        key={route}
+        onDraftStart={onDraftStart}
+        host={host}
+        current={current}
+        checking={checking}
+        inspect={inspect}
+      />
       {[...drafts.keys()].map((id) => (
         <span hidden data-dirty key={id} />
       ))}
@@ -413,6 +467,91 @@ function Workspace({
             </section>
             {!checking && editor(current, graph)}
           </div>
+        </main>
+      )}
+    </>
+  )
+}
+
+// Keep only the current route's opaque draft. Missing authorities suspend the
+// frame; affirmative changes must evict the draft even during a partial read.
+function PluginPanel({
+  onDraftStart,
+  host,
+  current,
+  checking,
+  inspect,
+}: {
+  host: Host
+  onDraftStart: () => void
+  current?: Contribution
+  checking: boolean
+  inspect: (id: string) => void
+}) {
+  const { graph, status, ports, panels } = host.view!
+  const [draft, setDraft] = useState<{
+    target: string
+    pluginId: string
+    scope: string
+    value: string
+  }>()
+  const invalid =
+    draft &&
+    (status.config?.safeMode ||
+      status.config?.panelOverrides?.[draft.target] === false ||
+      panels?.some((p) => p.panelId === draft.target && !p.active) ||
+      (ports &&
+        (current?.id !== draft.target ||
+          current.pluginId !== draft.pluginId ||
+          current.renderer !== 'plugin-ui')) ||
+      (graph && launchScope(graph, draft.pluginId, draft.target)?.key !== draft.scope))
+  useLayoutEffect(() => {
+    if (invalid) setDraft(undefined)
+  }, [invalid])
+  const retained = invalid ? undefined : draft
+  if (!retained && current?.renderer !== 'plugin-ui') return null
+  return (
+    <>
+      {retained && <span hidden data-route-dirty="true" data-dirty="true" />}
+      {graph && current?.renderer === 'plugin-ui' && !checking && !host.stale && (
+        <main className="wrap">
+          <h1 className="heading">{current.label}</h1>
+          <Boundary key={current.id}>
+            <PluginLaunch host={host} item={current}>
+              {(launch) => (
+                <Frame
+                  launch={launch}
+                  draft={retained?.value}
+                  onDraftStart={onDraftStart}
+                  onDraft={(value) => {
+                    const scope = launchScope(graph, current.pluginId, current.id)
+                    setDraft(
+                      value !== undefined && scope
+                        ? { target: current.id, pluginId: current.pluginId, scope: scope.key, value }
+                        : undefined,
+                    )
+                  }}
+                  inspect={() => inspect(current.pluginId)}
+                  context={{
+                    target: current.id,
+                    pluginId: current.pluginId,
+                    label: current.label,
+                    kind: 'panel',
+                    subjectId: graph.subjectId,
+                    revision: graph.revision,
+                    configRevision: status.config?.revision,
+                    hostInputs: graph.bindings
+                      .filter(
+                        (link) =>
+                          link.from.startsWith(graph.console.pluginId + '/') &&
+                          link.to.startsWith(current.pluginId + '/'),
+                      )
+                      .map((link) => link.to),
+                  }}
+                />
+              )}
+            </PluginLaunch>
+          </Boundary>
         </main>
       )}
     </>
