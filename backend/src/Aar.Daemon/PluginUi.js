@@ -52,7 +52,11 @@ function initialize(message) {
     },
     panel: {
       draft: data.draft,
+      setImpacted: ids => send({ type: 'aar:impact', ids }),
       setDirty: (dirty, draft) => send({ type: 'aar:dirty', dirty: dirty === true, draft }),
+    },
+    plugins: {
+      stageReview: (files, targetPort) => rpc('plugins.stageReview', { files, targetPort }),
     },
     navigation: {
       openContribution: id => rpc('navigation.openContribution', { id }),

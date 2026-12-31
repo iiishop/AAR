@@ -31,6 +31,15 @@ internal sealed class AssemblyState
 internal record Loaded(string Version, string Digest, Dictionary<string, Aar.PluginSdk.IPluginPart> Parts, bool Suspended = false, bool Failed = false);
 internal static class PortAccess
 {
+    public static string? HostPermission(string contract) => contract switch
+    {
+        "Host.Status.Query" => "host.status.read",
+        "Host.Status.Command" => "host.status.manage",
+        "Host.Plugins.Query" => "host.plugins.read",
+        "Host.Plugins.Command" => "host.plugins.manage",
+        _ => null
+    };
+
     public static UiBundle? Bundle(this PluginPort port) => port.Panel?.Ui ?? port.Page?.Ui;
     public static bool Granted(this PluginPort port, string[] grants) =>
         grants.Contains(port.Permission) && (port.Bundle() == null || grants.Contains(PluginPermissions.ExecuteUi));
@@ -57,7 +66,9 @@ internal sealed class AssemblyGraph
         new("query","output","Host.Management.Query","1.0.0","query","local","use"),
         new("command","output","Host.Management.Command","1.0.0","command","local","use"),
         new("host-status-query","output","Host.Status.Query","1.0.0","query","local","use"),
-        new("host-status-command","output","Host.Status.Command","1.0.0","command","local","use")
+        new("host-status-command","output","Host.Status.Command","1.0.0","command","local","use"),
+        new("host-plugins-query","output","Host.Plugins.Query","1.0.0","query","local","use"),
+        new("host-plugins-command","output","Host.Plugins.Command","1.0.0","command","local","use")
     ]);
     public Dictionary<string, Endpoint> Ports { get; } = [];
     public HashSet<string> Active { get; } = [];

@@ -37,7 +37,9 @@ internal sealed partial class PluginHost
         }
     }
 
-    public async Task<object> Stage(HttpRequest request)
+    public Task<object> Stage(HttpRequest request) => StageUpload(request, create => create());
+
+    internal async Task<object> StageUpload(HttpRequest request, Action<Action> beginStage)
     {
         CheckStaging();
         if (store.RequireHealthy().SafeMode) throw new HostError(503, "safe_mode");
@@ -49,10 +51,13 @@ internal sealed partial class PluginHost
         {
             var form = await request.ReadFormAsync();
             Packages.Require(form.Files.Count is > 0 and <= 256 && form.Files.Sum(f => f.Length) <= Packages.Limit, "package_limit");
-            Directory.CreateDirectory(Staging);
-            Packages.NoLink(Staging);
-            Directory.CreateDirectory(folder);
-            created = true;
+            beginStage(() =>
+            {
+                Directory.CreateDirectory(Staging);
+                Packages.NoLink(Staging);
+                Directory.CreateDirectory(folder);
+                created = true;
+            });
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var file in form.Files)
             {
