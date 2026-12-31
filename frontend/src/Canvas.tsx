@@ -25,6 +25,7 @@ import {
   mismatch,
 } from './graph'
 import { positions, type LayoutState } from './Layout'
+import { portDisplay } from './capabilities'
 import { Card, Wire } from './Nodes'
 import { Directory, Details } from './Directory'
 import { ImportButtons, Installer, useImport } from './Install'
@@ -196,7 +197,12 @@ function Board({ host, g, layout, title, focus, open }: Props) {
     const samePort = [...ports].some(
       ([other, p]) => key !== other && owner(other) === id && p.contract === contract,
     )
-    return [name, duplicate && id, contract, samePort && key.slice(id.length + 1)]
+    return [
+      name,
+      duplicate && id,
+      contract && portDisplay(contract).short,
+      samePort && key.slice(id.length + 1),
+    ]
       .filter(Boolean)
       .join(' · ')
   }
@@ -355,7 +361,9 @@ function Board({ host, g, layout, title, focus, open }: Props) {
                     <p key={k}>
                       {portName(k)}
                       <br />
-                      <code>{k}</code>
+                      <code>
+                        {k} · {ports.get(k)?.contract}
+                      </code>
                     </p>
                   ))}
                 </details>

@@ -909,34 +909,195 @@ main.wrap > :is(section:has(> h2):not(:has(button)), .overview) {
   display: grid;
   gap: 16px;
 }
-.packageReview h2 span {
-  color: var(--muted);
-  font:
-    400 16px/1.65 'Inter Variable',
-    sans-serif;
-  margin-left: 8px;
+
+.packageReview {
+  position: relative;
+  gap: 24px;
 }
-.packageReview p {
-  margin: 8px 0 0;
+.packageTitle,
+.publisher,
+.publisher span,
+.packageInfo summary,
+.codeRisk span,
+.packageReview label,
+.consent {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.packageTitle {
+  padding-right: 104px;
+  gap: 16px;
+}
+.packageTitle h2 span {
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--muted);
+  margin-left: 4px;
+}
+.packageGlyph {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  flex: none;
+  color: var(--accent);
+  background: var(--tint);
+  border-radius: 16px;
+}
+.packageGlyph svg {
+  width: 26px;
+  height: 26px;
+}
+.publisher {
+  margin-top: 4px;
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+.publisher span {
+  gap: 4px;
+  color: #91510e;
+}
+.publisher svg {
+  width: 16px;
+  height: 16px;
+}
+.packageInfo:not([open]) {
+  position: absolute;
+  right: 0;
+  top: 8px;
+}
+.packageInfo summary,
+.connections summary {
+  list-style: none;
+}
+.packageInfo summary {
+  width: fit-content;
+  margin-left: auto;
+  padding: 8px 12px;
+  border-radius: 16px;
+  background: var(--mist);
+}
+.packageInfo[open] > summary svg,
+.connections[open] > summary .fold {
+  transform: rotate(180deg);
 }
 .packageReview label {
-  display: flex;
-  align-items: baseline;
   cursor: pointer;
-}
-.packageReview label input {
-  flex: none;
-  align-self: flex-start;
-  margin-top: 3px;
 }
 .enableChoice {
   font-size: 16px;
   font-weight: 500;
 }
+.enableChoice > svg {
+  color: var(--accent);
+}
+.packageReview input {
+  flex: none;
+}
+.enableChoice input[type='checkbox'] {
+  appearance: none;
+  width: 48px;
+  height: 28px;
+  border-radius: 999px;
+  background: #c2ccda;
+  margin: 0 0 0 auto;
+  padding: 4px;
+  cursor: pointer;
+}
+.enableChoice input:checked {
+  background: var(--indigo);
+}
+.enableChoice input:before {
+  content: '';
+  display: block;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: white;
+  transition: transform 300ms ease-in-out;
+}
+.enableChoice input:checked:before {
+  transform: translateX(20px);
+}
 .grantList {
-  padding: 16px;
-  border-radius: 16px;
+  display: grid;
+  gap: 16px;
+}
+.grant {
   background: var(--mist);
+  border-radius: 20px;
+  padding: 16px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  transition: background 300ms;
+}
+.grant:has(:checked) {
+  background: #eef2ff;
+}
+.scopes {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  flex: 1 1 300px;
+  justify-content: space-evenly;
+}
+.scopes span {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  text-align: center;
+}
+.scopes svg {
+  color: var(--accent);
+  width: 24px;
+  height: 24px;
+}
+.consent {
+  position: relative;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
+  font-size: 14px;
+}
+.consent input[type='checkbox'] {
+  appearance: none;
+  border-radius: 6px;
+  padding: 0;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  cursor: pointer;
+  background: white;
+  outline: 2px solid #94a3b8;
+  outline-offset: -2px;
+}
+.consent input:checked {
+  background: var(--indigo);
+  outline: none;
+}
+.consent input:focus-visible,
+.enableChoice input:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+.consent svg {
+  position: absolute;
+  left: 2px;
+  top: calc(50% - 9px);
+  pointer-events: none;
+  color: white;
+  visibility: hidden;
+}
+.consent input:checked + svg {
+  visibility: visible;
+}
+.codeRisk {
+  display: grid;
+  gap: 8px;
+}
+.packageReview input:disabled {
+  opacity: 0.52;
 }
 .grantInfo {
   display: contents;
@@ -970,4 +1131,81 @@ main.wrap > :is(section:has(> h2):not(:has(button)), .overview) {
 }
 .packageReview aside {
   margin: 0;
+}
+.portLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.portLabel svg {
+  color: var(--accent);
+}
+.output .portLabel {
+  flex-direction: row-reverse;
+}
+.connections > summary,
+.pathView,
+.pathView > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.connections > summary {
+  border-radius: 16px;
+  padding: 12px 16px;
+  background: var(--mist);
+  color: var(--ink);
+}
+.connections > summary b {
+  margin-left: auto;
+  color: #047857;
+}
+.lostLinks > summary b,
+.cut .track {
+  color: #9d335e;
+}
+.pathView {
+  flex: 1;
+  font-size: 14px;
+  font-weight: 500;
+  min-width: 0;
+}
+.pathView > span {
+  min-width: 0;
+}
+.track {
+  flex: 1;
+  min-width: 40px !important;
+  justify-content: center;
+  color: var(--accent);
+}
+.track:before,
+.track:after {
+  content: '';
+  border-top: 2px dashed currentColor;
+  flex: 1;
+  opacity: 0.6;
+}
+.pathView > span:not(.track) svg {
+  color: var(--accent);
+}
+.connections[open] > summary .fold {
+  transform: rotate(180deg);
+}
+.rail .pathView > span:not(.track) {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+}
+.rail .connections > summary {
+  padding: 12px 8px;
+}
+.rail .connections .track {
+  gap: 2px;
+}
+.connections > div {
+  padding: 8px 12px;
+}
+.connections > details {
+  padding: 0 12px;
 }

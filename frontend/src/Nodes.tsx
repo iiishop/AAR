@@ -17,6 +17,7 @@ import {
   Server,
   Puzzle,
 } from 'lucide-react'
+import { portDisplay } from './capabilities'
 import { type Package, type Graph, type Port, type Part, reason } from './graph'
 
 export function Flag({ pkg: p }: { pkg: Package }) {
@@ -53,6 +54,7 @@ export function Card({ data, id }: NodeProps<Node<Data>>) {
   const parts = p ? p.manifest.parts : g.console.parts
   function row(part: Part, x: Port) {
     const key = id + '/' + part.id + '/' + x.id
+    const { icon: Icon, short } = portDisplay(x.contract)
     const input = x.direction === 'input'
     const count = g.bindings.filter((l) => l.from === key || l.to === key).length
     const gap = g.gaps.find((y) => y.port === key)
@@ -89,19 +91,20 @@ export function Card({ data, id }: NodeProps<Node<Data>>) {
           className="plain nodrag"
           onFocus={() => why && hint(why)}
           onClick={() => pick(key)}
-          aria-label={key + ' ' + label + ' · ' + x.contract}
+          aria-label={key + ' ' + label + ' · ' + x.contract + ' · ' + short}
           aria-description={
             [gap && '必需，缺 ' + gap.missing + ' · ' + reason(gap.reason), why]
               .filter(Boolean)
               .join(' · ') || undefined
           }
         >
-          <code>
-            {x.contract}
+          <code className="portLabel">
+            <Icon />
+            {short}
             {!x.autoConnect && !count ? ' · 手动' : ''}
           </code>
           <small className="meta">
-            {label}
+            {x.contract} · {label}
             {!x.autoConnect && ' · 手动'}
           </small>
           {gap && (
@@ -132,12 +135,14 @@ export function Card({ data, id }: NodeProps<Node<Data>>) {
       ) : (
         parts.map((part) => (
           <div key={part.id}>
-            <div className="part line">
-              <span>
-                {part.id} · {part.optional ? '可选' : '必需'}
-              </span>
-              <span>{p?.parts.find((x) => x.id === part.id)?.fault || ''}</span>
-            </div>
+            {(parts.length > 1 || p?.parts.find((x) => x.id === part.id)?.fault) && (
+              <div className="part line">
+                <span>
+                  {part.id} · {part.optional ? '可选' : '必需'}
+                </span>
+                <span>{p?.parts.find((x) => x.id === part.id)?.fault || ''}</span>
+              </div>
+            )}
             {part.ports.map((x) => row(part, x))}
           </div>
         ))

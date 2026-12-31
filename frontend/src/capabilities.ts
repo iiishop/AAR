@@ -1,46 +1,84 @@
+import {
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  BookOpen,
+  Database,
+  FilePenLine,
+  LayoutDashboard,
+  PanelsTopLeft,
+  SlidersHorizontal,
+  SquareTerminal,
+  Radio,
+  Inbox,
+  CircleHelp,
+  type LucideIcon,
+} from 'lucide-react'
 import type { Manifest, Port } from './graph'
 
-// Describe the declared port direction, not a promise that an event will fire.
-export function purpose(port: Port) {
-  const input = port.direction === 'input'
-  if (input && port.contract === 'Host.Management.Query') return '读取此插件的设置'
-  if (input && port.contract === 'Host.Management.Command') return '保存此插件的设置'
-  if (!input && port.contract === 'Manager.UI.SettingsPage') return '提供设置页'
-  if (!input && port.contract === 'Manager.UI.Panel') return '显示管理面板'
-  switch (port.interaction) {
-    case 'event':
-      return input ? '接收相连插件的事件数据' : '向相连插件发送事件数据'
-    case 'query':
-      return input ? '响应数据查询' : '查询相连插件的数据'
-    case 'command':
-      return input ? '接受操作指令' : '向相连插件发送指令'
+type Capability = { icon: LucideIcon; short: string; description: string }
+const panel = { icon: LayoutDashboard, short: '管理面板', description: '显示管理面板' }
+const page = { icon: SlidersHorizontal, short: '设置页', description: '提供设置页' }
+const read = { icon: BookOpen, short: '读取设置', description: '读取此插件的设置' }
+const write = { icon: FilePenLine, short: '保存设置', description: '保存此插件的设置' }
+const edit = { icon: Database, short: '读写本插件设置', description: '读写此插件的设置' }
+const unknown = { icon: CircleHelp, short: '用途未知', description: '未声明对应端口，权限用途未知' }
+const events = {
+  input: { icon: Inbox, short: '接收插件事件', description: '接收相连插件的事件数据' },
+  output: { icon: Radio, short: '向相连插件发事件', description: '向相连插件发送事件数据' },
+}
+
+export function portDisplay(contract: string) {
+  switch (contract) {
+    case 'Manager.UI.Panel':
+      return panel
+    case 'Manager.UI.SettingsPage':
+      return page
+    case 'Host.Management.Query':
+      return read
+    case 'Host.Management.Command':
+      return write
     default:
-      return input ? '接收界面内容' : '提供界面内容'
+      return { icon: Radio, short: contract }
   }
+}
+
+function scope(port: Port): Capability {
+  const input = port.direction === 'input'
+  if (input && port.contract === 'Host.Management.Query') return read
+  if (input && port.contract === 'Host.Management.Command') return write
+  if (!input && port.contract === 'Manager.UI.SettingsPage') return page
+  if (!input && port.contract === 'Manager.UI.Panel') return panel
+  if (port.interaction === 'event') return events[port.direction]
+  const [icon, description]: [LucideIcon, string] =
+    port.interaction === 'query'
+      ? [input ? ArrowUpFromLine : ArrowDownToLine, input ? '响应数据查询' : '查询相连插件的数据']
+      : port.interaction === 'command'
+        ? [SquareTerminal, input ? '接受操作指令' : '向相连插件发送指令']
+        : [PanelsTopLeft, input ? '接收界面内容' : '提供界面内容']
+  return { icon, short: description, description }
+}
+
+export function purpose(port: Port) {
+  return scope(port).description
 }
 
 export function permissions(manifest: Manifest) {
   const ports = manifest.parts.flatMap((part) => part.ports)
   return manifest.permissions.map((key, index) => {
     const group = ports.filter((p) => p.permission === key)
-    const hasInput = (contract: string) =>
-      group.some((p) => p.direction === 'input' && p.contract === contract)
-    const both = hasInput('Host.Management.Query') && hasInput('Host.Management.Command')
-    const actions = new Set(
-      group.map((p) =>
-        both &&
-        p.direction === 'input' &&
-        ['Host.Management.Query', 'Host.Management.Command'].includes(p.contract)
-          ? '读写此插件的设置'
-          : purpose(p),
-      ),
-    )
-    const scope = [...actions].join('、') || '未声明对应端口，权限用途未知'
+    const distinct = new Map(group.map(scope).map((value) => [value.description, value]))
+    if (distinct.has(read.description) && distinct.has(write.description)) {
+      distinct.delete(write.description)
+      distinct.set(read.description, edit)
+    }
+    const items = distinct.size ? [...distinct.values()] : [unknown]
     const name = manifest.permissions.length > 1 ? '权限 ' + (index + 1) + ' · ' : ''
     return {
       key,
+      items,
+      name,
       combined: group.length > 1,
-      label: name + scope,
+      label: name + items.map((x) => x.description).join('、'),
       contracts: [...new Set(group.map((p) => p.contract))],
     }
   })

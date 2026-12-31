@@ -1,3 +1,13 @@
+import {
+  ChevronDown,
+  Puzzle,
+  Server,
+  Link2,
+  Unlink,
+  ArrowRight,
+  FilePlus2,
+  FileMinus2,
+} from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { useEffect, useRef, useState } from 'react'
 import { Rejection } from './api'
@@ -38,6 +48,26 @@ function packageName(graph: Graph, key: string) {
   if (id === graph.console.pluginId) return '管理台'
   return graph.packages.find((p) => p.manifest.pluginId === id)?.manifest.name ?? '缺失的插件'
 }
+function Route({ graph, link, removed }: { graph: Graph; link: Link; removed: boolean }) {
+  const endpoint = (k: string) => {
+    const Icon = owner(k) === graph.console.pluginId ? Server : Puzzle
+    return (
+      <span>
+        <Icon />
+        {packageName(graph, k)}
+      </span>
+    )
+  }
+  return (
+    <span className={'pathView ' + (removed ? 'cut' : '')}>
+      {endpoint(link.from)}
+      <span className="track" aria-label={removed ? '断开' : '连接'} role="img">
+        {removed ? <Unlink /> : <ArrowRight />}
+      </span>
+      {endpoint(link.to)}
+    </span>
+  )
+}
 function Connections({
   graph,
   links,
@@ -49,22 +79,39 @@ function Connections({
 }) {
   if (!links.length) return null
   const ports = endpoints(graph)
+  const first = links[0]
+  const single = links.every(
+    (l) => owner(l.from) === owner(first.from) && owner(l.to) === owner(first.to),
+  )
+  const Icon = removed ? Unlink : Link2
   return (
     <details
-      className={removed ? 'lostLinks' : ''}
+      className={'connections ' + (removed ? 'lostLinks' : '')}
       onToggle={(e) => {
         if (e.currentTarget.open) e.currentTarget.scrollIntoView?.({ block: 'nearest' })
       }}
     >
-      <summary>
-        {removed ? '断开' : '新增'} {links.length} 个连接
+      <summary aria-label={(removed ? '断开' : '新增') + ' ' + links.length + ' 个连接'}>
+        {single ? (
+          <Route graph={graph} link={first} removed={removed} />
+        ) : (
+          <span className="actions">
+            <Icon />
+            {removed ? '断开连接' : '新增连接'}
+          </span>
+        )}
+        <b>
+          {removed ? '−' : '+'}
+          {links.length}
+        </b>
+        <ChevronDown className="fold" />
       </summary>
       {links.map((l) => {
         const port = ports.get(owner(l.from) === graph.console.pluginId ? l.to : l.from)
         return (
           <div key={linkId(l)}>
-            {packageName(graph, l.from)} → {packageName(graph, l.to)}
-            {port && ' · ' + purpose(port)}
+            {!single && <Route graph={graph} link={l} removed={removed} />}
+            {port && purpose(port)}
           </div>
         )
       })}
@@ -112,15 +159,15 @@ function Impact({
     <div className="stack">
       {host.view?.ports?.contributions.some(
         (c) => c.renderer === 'plugin-canvas' && !next.has(c.id),
-      ) && <aside>当前画布将关闭。可在顶栏「宿主恢复」重新启用。</aside>}
+      ) && <aside>画布将关闭，可从「宿主恢复」重新启用。</aside>}
       {removed.map(([k, v]) => (
         <div key={k} className="impact loss">
-          移除「{v}」并清除相关草稿
+          <FileMinus2 /> 移除「{v}」并清除相关草稿
         </div>
       ))}
       {created.map(([k, v]) => (
         <div key={k} className="impact gain">
-          新增「{v}」
+          <FilePlus2 /> {v}
         </div>
       ))}
       {newGaps.map((g) => (
@@ -206,7 +253,18 @@ export function Preview({
     const body = { ...edit(base), actions }
     host.call<Graph>('plugins/preflight', c.signal, body).then(
       (graph) => {
-        if (!c.signal.aborted) setResult({ graph, body })
+        if (c.signal.aborted) return
+        const install = actions.find((a) => a.kind === 'install')
+        if (
+          install &&
+          graph.packages.some(
+            (p) => p.manifest.pluginId === install.pluginId && (p.enabled || p.effective),
+          )
+        ) {
+          setError('将恢复旧授权并启用，已阻止安装。请改用手动放入目录。')
+          return
+        }
+        setResult({ graph, body })
       },
       (e) => {
         if (!c.signal.aborted) reject(e)
@@ -271,21 +329,28 @@ export function Preview({
   return (
     <>
       <div className="preview stack" role="status">
-        {actions.map((a, i) => {
-          const label = (k: string) => packageName(base, k)
-          return a.from && a.to ? (
-            <div key={i} className="route">
-              {a.kind === 'connect' ? '连接' : '断开'} · {label(a.from)} → {label(a.to)}
-            </div>
-          ) : !a.digest ? (
-            <b key={i}>
-              {label(a.pluginId!)} {a.part}
-            </b>
-          ) : null
-        })}
-        {actions.some((a) => a.kind === 'revoke') && (
-          <aside>将停用插件并撤回全部授权，保留私有数据。</aside>
+        {actions.map((a, i) =>
+          a.from && a.to
+            ? (!result ||
+                invalid ||
+                (a.kind === 'disconnect' &&
+                  !base.bindings.some((l) => l.from === a.from && l.to === a.to))) && (
+                <Route
+                  key={i}
+                  graph={base}
+                  link={{ from: a.from, to: a.to }}
+                  removed={a.kind === 'disconnect'}
+                />
+              )
+            : !a.digest &&
+              !footerTarget && (
+                <b key={i} className="actions">
+                  <Puzzle />
+                  {packageName(base, a.pluginId!)} {a.part}
+                </b>
+              ),
         )}
+        {actions.some((a) => a.kind === 'revoke') && <aside>停用并撤回全部授权 · 保留私有数据</aside>}
         {actions.some((a) => a.kind === 'uninstall') && (
           <aside>移除安装和信任，保留磁盘文件与私有数据。</aside>
         )}

@@ -171,7 +171,7 @@ it('uses port declarations, capacity and graph policy to decide valid manual rep
   expect(mismatch(graph, ports, from, from)).toContain('方向相同')
 })
 
-function openInstaller(call: ReturnType<typeof vi.fn>, split = false) {
+function openInstaller(call: ReturnType<typeof vi.fn>, split = false, disk?: Partial<Package>) {
   // jsdom has no native modal lifecycle. Browser tests cover focus and Escape.
   const { showModal, close } = HTMLDialogElement.prototype
   onTestFinished(() => void Object.assign(HTMLDialogElement.prototype, { showModal, close }))
@@ -215,8 +215,27 @@ function openInstaller(call: ReturnType<typeof vi.fn>, split = false) {
       ],
     },
   }
-  act(() => result.current.setItem(item))
-  render(<Installer state={result.current} host={view} done={vi.fn()} locate={vi.fn()} />)
+  const pkg = {
+    relativePath: 'notes',
+    digest: item.digest,
+    manifest: item.manifest,
+    installed: true,
+    installedDigest: item.digest,
+    enabled: true,
+    grants: ['read'],
+    ...disk,
+  } as Package
+  act(() => result.current.setItem(disk ? pkg : item))
+  const show = (current: Package) => (
+    <Installer
+      state={result.current}
+      host={host(call, { ...g, revision: current === pkg ? 4 : 5, packages: disk ? [current] : [] })}
+      done={vi.fn()}
+      locate={vi.fn()}
+    />
+  )
+  const { rerender } = render(show(pkg))
+  return (grants: string[]) => rerender(show({ ...pkg, grants }))
 }
 it('keeps install-only free of grants and discards consent when switching back', async () => {
   const call = vi.fn().mockResolvedValue(g)
@@ -259,4 +278,53 @@ it('keeps install blocked after a rejected check until a fresh preflight succeed
   fireEvent.click(retry)
   await waitFor(() => expect((screen.getByText('仅安装') as HTMLButtonElement).disabled).toBe(false))
   expect(call.mock.calls.map((c) => c[0])).toEqual(['plugins/preflight', 'plugins/preflight'])
+})
+
+it('keeps a restored disk digest disabled in the same transaction as install', async () => {
+  const call = vi.fn().mockResolvedValue(g)
+  openInstaller(call, false, { installedDigest: 'another-version', grants: ['use'] })
+  const submit = screen.getByText('仅安装') as HTMLButtonElement
+  await waitFor(() => expect(submit.disabled).toBe(false))
+  fireEvent.click(submit)
+  await waitFor(() => expect(call.mock.calls.at(-1)?.[0]).toBe('plugins/commit'))
+  expect(call.mock.calls[0][2]).toEqual(call.mock.calls.at(-1)![2])
+  expect(call.mock.calls[0][2].actions).toMatchObject([
+    { kind: 'install', pluginId: 'notes' },
+    { kind: 'disable', pluginId: 'notes' },
+  ])
+})
+
+it('rebases current grants and preserves only explicit choices after another window replaces read with write', async () => {
+  const call = vi.fn().mockResolvedValue(g)
+  const update = openInstaller(call, true, {})
+  fireEvent.click(screen.getByRole('checkbox', { name: /读取此插件/ }))
+  update(['write'])
+  fireEvent.click(screen.getByText('按最新装配重新预检'))
+  await waitFor(() =>
+    expect((screen.getByText('授权并启用', { selector: 'button' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    ),
+  )
+  const labels = [...document.querySelectorAll('.grantList label')].map((x) => x.textContent)
+  expect(labels[0]).toContain('新增')
+  expect(labels[1]).toContain('撤回')
+  expect(document.querySelector('.packageInfo dl > dd:last-child')?.textContent).toBe('write')
+  fireEvent.click(screen.getByText('授权并启用', { selector: 'button' }))
+  expect(call.mock.calls.at(-1)![2]).toMatchObject({
+    expectedRevision: 5,
+    actions: [{ grants: ['read'] }],
+  })
+})
+
+it('blocks a single-action stage install that would silently activate historical trust', async () => {
+  const call = vi
+    .fn()
+    .mockResolvedValue({
+      ...g,
+      packages: [{ ...pkg('notes'), enabled: true, effective: true, relativePath: 'notes' }],
+    })
+  openInstaller(call)
+  await screen.findByText(/已阻止安装/)
+  expect(screen.queryByText('仅安装')).toBeNull()
+  expect(call.mock.calls.map((c) => c[0])).toEqual(['plugins/preflight'])
 })

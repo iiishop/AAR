@@ -1,5 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import { FolderOpen, UploadCloud } from 'lucide-react'
+import {
+  FolderOpen,
+  UploadCloud,
+  ShieldQuestion,
+  Puzzle,
+  ChevronDown,
+  RotateCcw,
+  Cpu,
+  Power,
+  Check,
+} from 'lucide-react'
 import { permissions } from './capabilities'
 import { Preview } from './Preview'
 import { directory, upload } from './folders'
@@ -119,7 +129,20 @@ export function Installer({
 }) {
   const [actions, setActions] = useState<HTMLDivElement | null>(null)
   const dialog = useRef<HTMLDialogElement>(null)
-  const { item, manual } = state
+  const { item: opened, manual } = state
+  const graph = host.view?.graph
+  const [base, setBase] = useState(graph)
+  // Keep the reviewed file pinned, but derive grant changes from the live graph.
+  const current =
+    opened && 'installed' in opened
+      ? graph?.packages.find(
+          (p) =>
+            p.manifest.pluginId === opened.manifest.pluginId &&
+            p.digest === opened.digest &&
+            !p.conflict,
+        )
+      : undefined
+  const item = current ?? opened
   const installed = item && 'installed' in item && item.installed
   const same = installed && item.digest === item.installedDigest
   const [mode, setMode] = useState(same ? 'activate' : 'install')
@@ -130,8 +153,6 @@ export function Installer({
   const [grants, setGrants] = useState<string[]>([])
   const [cleanup, setCleanup] = useState('')
   const cleaning = useRef(false)
-  const graph = host.view?.graph
-  const [base] = useState(graph)
   const stageId = item && 'stageId' in item ? item.stageId : undefined
   async function close(id?: string) {
     if (host.busy || cleaning.current) return
@@ -166,7 +187,10 @@ export function Installer({
   const authorized = mode !== 'install'
   const groups = m ? permissions(m) : []
   const prior = installed ? item.grants : []
-  const replacing = authorized && prior.length > 0
+  function delta(key: string) {
+    if (prior.includes(key)) return grants.includes(key) ? '已授权' : '撤回'
+    return installed && grants.includes(key) ? '新增' : ''
+  }
   const blocked = !!m && mode === 'activate' && m.permissions.length > 0 && !grants.length
   return (
     <dialog
@@ -211,15 +235,30 @@ export function Installer({
           m && (
             <>
               <div className="packageReview">
-                <div>
-                  <h2>
-                    {m.name} <span>{m.version}</span>
-                  </h2>
-                  <p>来源 · {m.source}（作者声明，未验证）</p>
+                <div className="packageTitle">
+                  <span className="packageGlyph">
+                    <Puzzle />
+                  </span>
+                  <div>
+                    <h2>
+                      {m.name} <span>{m.version}</span>
+                    </h2>
+                    <div className="publisher">
+                      <bdi>{m.source}</bdi>
+                      <span>
+                        <ShieldQuestion />
+                        未验证
+                      </span>
+                    </div>
+                  </div>
                 </div>
                 <details className="packageInfo">
-                  <summary>安装详情</summary>
+                  <summary>
+                    安装详情 <ChevronDown />
+                  </summary>
                   <dl>
+                    <dt>声明来源</dt>
+                    <dd>{m.source}（作者自述）</dd>
                     <dt>插件 ID</dt>
                     <dd>{m.pluginId}</dd>
                     <dt>目标位置</dt>
@@ -255,13 +294,20 @@ export function Installer({
                 {!item.conflict && (
                   <>
                     {installed && !same && (
-                      <aside>
-                        将替换已安装版本 {item.installedVersion}。文件摘要已变更，请重新核对来源和权限。
-                      </aside>
+                      <aside>替换 {item.installedVersion} · 摘要已变，请核对来源和权限</aside>
                     )}
                     {m.runtime !== 'declarative' && (
                       <aside>
-                        仅授权可信来源。启用后需重启宿主并重新登录。代码在宿主进程内运行，停用后仍驻留至进程退出。
+                        <div className="codeRisk">
+                          <span>
+                            <Cpu />
+                            宿主进程内运行，停用后仍驻留至退出
+                          </span>
+                          <span>
+                            <RotateCcw />
+                            启用后需重启并重新登录
+                          </span>
+                        </div>
                       </aside>
                     )}
                     {same ? (
@@ -283,36 +329,56 @@ export function Installer({
                       </div>
                     ) : (
                       <label className="enableChoice">
+                        <Power />
+                        安装后启用
                         <input
                           type="checkbox"
+                          aria-label="安装后启用"
                           checked={authorized}
                           disabled={host.busy}
                           onChange={(e) => choose(e.target.checked ? 'activate' : 'install')}
                         />
-                        安装后启用
                       </label>
                     )}
                     {authorized && groups.length > 0 && (
                       <div className="grantList">
-                        {groups.map(({ key, label, combined }) => (
-                          <label key={key}>
-                            <input
-                              type="checkbox"
-                              disabled={host.busy}
-                              checked={grants.includes(key)}
-                              onChange={(e) =>
-                                setGrants(
-                                  e.target.checked ? [...grants, key] : grants.filter((x) => x !== key),
-                                )
-                              }
-                            />
-                            <span>
-                              <b>{combined ? '一并允许' : '允许'}</b> {label}
-                              {prior.includes(key) ? '（已授权）' : installed ? '（新增）' : ''}
+                        {groups.map(({ key, label, combined, items, name }) => (
+                          <label key={key} className="grant">
+                            <span className="scopes" aria-hidden="true">
+                              {items.map(({ icon: Icon, short }) => (
+                                <span key={short}>
+                                  <Icon />
+                                  {short}
+                                </span>
+                              ))}
+                            </span>
+                            <span className="consent">
+                              <input
+                                type="checkbox"
+                                aria-label={(combined ? '一并允许' : '允许') + label + delta(key)}
+                                disabled={host.busy}
+                                checked={grants.includes(key)}
+                                onChange={(e) =>
+                                  setGrants(
+                                    e.target.checked
+                                      ? [...grants, key]
+                                      : grants.filter((x) => x !== key),
+                                  )
+                                }
+                              />
+                              <Check aria-hidden="true" />
+                              <b>
+                                {name}
+                                {combined ? '一并允许' : '允许'}
+                              </b>
+                              {delta(key) && (
+                                <span className={delta(key) === '撤回' ? 'error' : 'ok'}>
+                                  {delta(key)}
+                                </span>
+                              )}
                             </span>
                           </label>
                         ))}
-                        {replacing && <aside>将替换现有授权，未勾选的权限会被撤回。</aside>}
                       </div>
                     )}
                   </>
@@ -333,6 +399,7 @@ export function Installer({
                 <Preview
                   key={JSON.stringify([mode, grants])}
                   footerTarget={actions}
+                  onRebase={() => setBase(graph)}
                   blocked={blocked}
                   host={host}
                   plan={{
@@ -355,6 +422,8 @@ export function Installer({
                         pluginId: m.pluginId,
                         grants: authorized ? grants : undefined,
                       },
+                      // Disk installs can recover a historical trust record. Disable atomically.
+                      ...(!authorized && !stageId ? [{ kind: 'disable', pluginId: m.pluginId }] : []),
                     ],
                   }}
                   cancel={() => close()}
