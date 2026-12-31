@@ -1,10 +1,10 @@
+import { Info } from './Info'
 import { useEffect, useRef, useState } from 'react'
 import {
   FolderOpen,
   UploadCloud,
   ShieldQuestion,
   Puzzle,
-  ChevronDown,
   RotateCcw,
   Cpu,
   ArrowLeft,
@@ -255,59 +255,61 @@ export function Installer({
                     </div>
                   </div>
                 </div>
-                <details className="packageInfo">
-                  <summary>
-                    安装详情 <ChevronDown />
-                  </summary>
-                  <dl>
-                    <dt>声明来源</dt>
-                    <dd>{m.source}（作者自述）</dd>
-                    <dt>插件 ID</dt>
-                    <dd>{m.pluginId}</dd>
-                    <dt>目标位置</dt>
-                    <dd>
-                      <Copy
-                        value={
-                          'targetPath' in item
-                            ? item.targetPath
-                            : host.view!.status.pluginsPath + '/' + item.relativePath
-                        }
-                      />
-                    </dd>
-                    <dt>SHA-256</dt>
-                    <dd>
-                      <Copy value={item.digest} />
-                    </dd>
-                    <dt>运行方式</dt>
-                    <dd>{m.runtime}</dd>
-                    {groups.map(({ key, label, contracts }) => (
-                      <div className="grantInfo" key={key}>
-                        <dt>{key}</dt>
-                        <dd>
-                          {label}
-                          <br />
-                          {contracts.join('、')}
-                        </dd>
-                      </div>
-                    ))}
-                    {!invalid &&
-                      !changed &&
-                      'trusted' in item &&
-                      !item.trusted &&
-                      item.grants.length > 0 && (
+                <Info title="安装详情" className="packageButton">
+                  <div className="packageInfo">
+                    <h3>
+                      {m.name} · {m.version}
+                    </h3>
+                    <dl>
+                      <dt>声明来源</dt>
+                      <dd>{m.source}（作者自述）</dd>
+                      <dt>插件 ID</dt>
+                      <dd>{m.pluginId}</dd>
+                      <dt>目标位置</dt>
+                      <dd>
+                        <Copy
+                          value={
+                            'targetPath' in item
+                              ? item.targetPath
+                              : host.view!.status.pluginsPath + '/' + item.relativePath
+                          }
+                        />
+                      </dd>
+                      <dt>SHA-256</dt>
+                      <dd>
+                        <Copy value={item.digest} />
+                      </dd>
+                      <dt>运行方式</dt>
+                      <dd>{m.runtime}</dd>
+                      {groups.map(({ key, label, contracts }) => (
+                        <div className="grantInfo" key={key}>
+                          <dt>{key}</dt>
+                          <dd>
+                            {label}
+                            <br />
+                            {contracts.join('、')}
+                          </dd>
+                        </div>
+                      ))}
+                      {!invalid &&
+                        !changed &&
+                        'trusted' in item &&
+                        !item.trusted &&
+                        item.grants.length > 0 && (
+                          <>
+                            <dt>历史授权（不延续）</dt>
+                            <dd>{item.grants.join('、')}</dd>
+                          </>
+                        )}
+                      {prior.length > 0 && (
                         <>
-                          <dt>历史授权（不延续）</dt>
-                          <dd>{item.grants.join('、')}</dd>
+                          <dt>当前授权</dt>
+                          <dd>{prior.join('、')}</dd>
                         </>
                       )}
-                    {prior.length > 0 && (
-                      <>
-                        <dt>当前授权</dt>
-                        <dd>{prior.join('、')}</dd>
-                      </>
-                    )}
-                  </dl>
-                </details>
+                    </dl>
+                  </div>
+                </Info>
                 {!unavailable && !changed && (
                   <>
                     {installed && !manage && (
@@ -373,9 +375,7 @@ export function Installer({
                                     {name}
                                     {combined ? '一并允许' : '允许'}
                                   </b>
-                                  {status && (
-                                    <span className={status === '撤回' ? 'error' : 'ok'}>{status}</span>
-                                  )}
+                                  <span className={status === '撤回' ? 'error' : 'ok'}>{status}</span>
                                 </label>
                               )}
                             </div>

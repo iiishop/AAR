@@ -171,7 +171,12 @@ it('uses port declarations, capacity and graph policy to decide valid manual rep
   expect(mismatch(graph, ports, from, from)).toContain('方向相同')
 })
 
-function openInstaller(call: ReturnType<typeof vi.fn>, split = false, disk?: Partial<Package>) {
+function openInstaller(
+  call: ReturnType<typeof vi.fn>,
+  split = false,
+  disk?: Partial<Package>,
+  keys?: string[],
+) {
   // jsdom has no native modal lifecycle. Browser tests cover focus and Escape.
   const { showModal, close } = HTMLDialogElement.prototype
   onTestFinished(() => void Object.assign(HTMLDialogElement.prototype, { showModal, close }))
@@ -194,7 +199,7 @@ function openInstaller(call: ReturnType<typeof vi.fn>, split = false, disk?: Par
       source: '示例',
       version: '1',
       runtime: 'declarative',
-      permissions: split ? ['read', 'write'] : ['use'],
+      permissions: keys ?? (split ? ['read', 'write'] : ['use']),
       parts: [
         {
           id: 'main',
@@ -242,7 +247,8 @@ it('keeps install-only free of grants and discards consent when switching back',
   const call = vi.fn().mockResolvedValue(g)
   openInstaller(call)
   expect(screen.queryByRole('checkbox')).toBeNull()
-  expect(screen.getByText('安装详情').closest('details')?.open).toBe(false)
+  expect(screen.getByText('安装详情').getAttribute('aria-haspopup')).toBe('dialog')
+  expect(screen.queryByText('SHA-256')).toBeNull()
   fireEvent.click(screen.getByText('安装并启用'))
   expect(screen.queryByRole('checkbox')).toBeNull()
   expect(screen.getByText('读写本插件设置')).toBeTruthy()
@@ -308,7 +314,9 @@ it('rebases current grants and preserves only explicit choices after another win
   const labels = [...document.querySelectorAll('.grantList label')].map((x) => x.textContent)
   expect(labels[0]).toContain('新增')
   expect(labels[1]).toContain('撤回')
+  fireEvent.click(screen.getByText('安装详情'))
   expect(document.querySelector('.packageInfo dl > dd:last-child')?.textContent).toBe('write')
+  fireEvent.click(document.querySelector('.infoView button')!)
   fireEvent.click(screen.getByText('授权并启用', { selector: 'button' }))
   expect(call.mock.calls.at(-1)![2]).toMatchObject({
     expectedRevision: 5,
@@ -397,3 +405,27 @@ it('requires an explicit grant after revocation and drops the old digest if chan
   expect(screen.getByText(/包已变化/)).toBeTruthy()
   expect(call.mock.calls.every((c) => c[0] === 'plugins/preflight')).toBe(true)
 })
+
+it.each([false, true])(
+  'groups duplicated permission keys once and commits only the intended grants (split=%s)',
+  async (split) => {
+    const call = vi.fn().mockResolvedValue(g)
+    openInstaller(call, split, undefined, split ? ['read', 'read', 'write', 'write'] : ['use', 'use'])
+    fireEvent.click(screen.getByText('安装并启用'))
+    expect(document.querySelectorAll('.grantList .grant')).toHaveLength(split ? 2 : 1)
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(split ? 2 : 0)
+    if (split) {
+      fireEvent.click(screen.getByRole('checkbox', { name: /读取此插件/ }))
+      expect((screen.getByRole('checkbox', { name: /保存此插件/ }) as HTMLInputElement).checked).toBe(
+        false,
+      )
+    }
+    const submit = screen.getByText('同意并启用') as HTMLButtonElement
+    await waitFor(() => expect(submit.disabled).toBe(false))
+    const checked = call.mock.calls.at(-1)![2]
+    expect(checked.actions).toMatchObject([{ kind: 'activate', grants: [split ? 'read' : 'use'] }])
+    fireEvent.click(submit)
+    expect(call.mock.calls.at(-1)![0]).toBe('plugins/commit')
+    expect(call.mock.calls.at(-1)![2]).toEqual(checked)
+  },
+)

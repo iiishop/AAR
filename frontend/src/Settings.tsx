@@ -1,3 +1,4 @@
+import { Info } from './Info'
 import { useEffect, useRef, useState } from 'react'
 import { Rejection } from './api'
 import { edit, reason, type Graph, type Contribution } from './graph'
@@ -153,10 +154,9 @@ export function Settings({
         <button onClick={inspect}>查看连接</button>
       </div>
       <section>
-        <details>
-          <summary>页面端口</summary>
+        <Info title="页面端口">
           <code>{target}</code>
-        </details>
+        </Info>
         {(!read || !write) && (
           <aside>
             同一部件缺少 {!read && 'Query '} {!write && 'Command '}连接，请检查端口。
@@ -216,12 +216,14 @@ export function Settings({
               fields.map((f) => {
                 const value = Object.hasOwn(values, f.key) ? values[f.key] : ''
                 const id = target + '/' + f.key
-                const change = (v: string | boolean) =>
+                const change = (v: string | boolean) => {
+                  if (pending.current) return
                   setDraft({
                     base: draft?.base ?? remote ?? {},
                     revision: draft?.revision ?? graph.revision,
                     values: { ...values, [f.key]: v },
                   })
+                }
                 return (
                   <label key={f.key}>
                     {f.label}
@@ -229,18 +231,26 @@ export function Settings({
                     {f.type === 'boolean' ? (
                       <select
                         id={id}
-                        disabled={!write || saving}
+                        disabled={!write}
+                        aria-disabled={saving}
                         value={String(value)}
                         onChange={(e) => change(e.target.value === '' ? '' : e.target.value === 'true')}
                       >
-                        <option value="">请选择</option>
-                        <option value="true">是</option>
-                        <option value="false">否</option>
+                        <option disabled={saving} value="">
+                          请选择
+                        </option>
+                        <option disabled={saving} value="true">
+                          是
+                        </option>
+                        <option disabled={saving} value="false">
+                          否
+                        </option>
                       </select>
                     ) : (
                       <input
                         id={id}
-                        disabled={!write || saving}
+                        disabled={!write}
+                        readOnly={saving}
                         maxLength={f.type === 'text' ? (f.maxLength ?? 256) : undefined}
                         value={String(value)}
                         onChange={(e) => change(e.target.value)}

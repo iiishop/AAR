@@ -407,3 +407,47 @@ it.each(['session', 'subject', 'binding'])(
     location.hash = ''
   },
 )
+
+it.each(['caret', 'selection', 'move'])(
+  'keeps Ctrl+S focus and selection under delayed readback (%s)',
+  async (mode) => {
+    let saved = false
+    let finish!: (r: Response) => void
+    const readback = new Promise<Response>((resolve) => {
+      finish = resolve
+    })
+    settings(async (path) => {
+      if (path.endsWith('query'))
+        return saved ? readback : Response.json({ status: 'ok', values: { text: '原值' } })
+      saved = true
+      return Response.json({ status: 'saved' })
+    })
+    fireEvent.click(await screen.findByRole('link', { name: '笔记' }))
+    const field = (await screen.findByDisplayValue('原值')) as HTMLInputElement
+    fireEvent.change(field, { target: { value: 'abc' } })
+    field.focus()
+    const start = mode === 'selection' ? 1 : 2
+    field.setSelectionRange(start, 2, 'backward')
+    fireEvent.keyDown(field, { key: 's', ctrlKey: true })
+    await waitFor(() => expect(saved).toBe(true))
+    // jsdom doesn't blur a focused input when disabled, unlike Chromium.
+    expect(field.disabled).toBe(false)
+    expect(field.readOnly).toBe(true)
+    const destination = mode === 'move' ? screen.getByText('查看连接') : field
+    if (mode === 'move') destination.focus()
+    await act(async () => finish(Response.json({ status: 'ok', values: { text: 'abc' } })))
+    await screen.findByText(/已保存 · 已回读/)
+    expect(document.activeElement).toBe(destination)
+    expect(field.readOnly).toBe(false)
+    if (mode !== 'move') {
+      expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([
+        start,
+        2,
+        'backward',
+      ])
+      field.setRangeText('x')
+      expect(field.value).toBe(mode === 'selection' ? 'axc' : 'abxc')
+    }
+    location.hash = ''
+  },
+)

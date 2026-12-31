@@ -1,7 +1,11 @@
+import { Info } from './Info'
 import { useState } from 'react'
 import { Search, Server, FolderOpen, Puzzle, RefreshCw } from 'lucide-react'
+import { Route } from './Preview'
+import { portDisplay } from './capabilities'
 import { Flag } from './Nodes'
 import {
+  endpoints,
   type Graph,
   type Package,
   type Link,
@@ -27,68 +31,15 @@ export function Directory({
   locked: boolean
 }) {
   const [text, set] = useState('')
-  const [closed, toggle] = useState<string[]>([])
   const filter = text.trim().toLowerCase()
   const matches = (...args: string[]) => args.join(' ').toLowerCase().includes(filter)
   const found = g.packages.filter((p) => matches(p.manifest.name, p.manifest.pluginId, p.relativePath))
   const host = matches(g.console.pluginId, '管理台')
-  function tree(list: Package[], depth: number): React.ReactNode {
-    const groups = new Map<string, Package[]>()
-    for (const p of list) {
-      const k = p.groupPath.split('/')[depth] || ''
-      groups.set(k, [...(groups.get(k) ?? []), p])
-    }
-
-    return [...groups].map(([name, items]) => {
-      let level = depth
-      while (
-        name &&
-        items[0].groupPath.split('/')[level + 1] &&
-        items.every(
-          (p) => p.groupPath.split('/')[level + 1] === items[0].groupPath.split('/')[level + 1],
-        )
-      )
-        level++
-      const path = items[0].groupPath
-        .split('/')
-        .slice(0, level + 1)
-        .join('/')
-      const title = path.split('/').slice(depth).join(' / ')
-      const open = !!filter || !closed.includes(path)
-      const folder = name || depth === 0
-      return (
-        <div key={name}>
-          {folder && (
-            <button
-              className="group plain"
-              aria-expanded={open}
-              onClick={() => toggle(open ? [...closed, path] : closed.filter((x) => x !== path))}
-            >
-              <FolderOpen />
-              {title || '根目录'} · {items.length} {open ? '⌄' : '›'}
-            </button>
-          )}
-          {(!folder || open) &&
-            (name
-              ? tree(items, level + 1)
-              : items.map((p) => (
-                  <button
-                    key={p.relativePath}
-                    className={'leaf plain ' + (selected === nodeId(p) ? 'sel' : '')}
-                    title={p.relativePath}
-                    onClick={() => locate(nodeId(p))}
-                  >
-                    <Puzzle />
-                    <span>
-                      {p.manifest.name}
-                      {p.conflict && ' · ' + p.relativePath}
-                    </span>
-                    <Flag pkg={p} />
-                  </button>
-                )))}
-        </div>
-      )
-    })
+  const groups = new Map<string, Package[]>()
+  for (const pkg of found) {
+    const group = groups.get(pkg.groupPath)
+    if (group) group.push(pkg)
+    else groups.set(pkg.groupPath, [pkg])
   }
   return (
     <>
@@ -118,7 +69,29 @@ export function Directory({
             管理台 · 宿主
           </button>
         )}
-        {tree(found, 0)}
+        {[...groups].map(([path, items]) => (
+          <div key={path}>
+            <div className="group">
+              <FolderOpen />
+              {path.split('/').join(' / ') || '根目录'} · {items.length}
+            </div>
+            {items.map((p) => (
+              <button
+                key={p.relativePath}
+                className={'leaf plain ' + (selected === nodeId(p) ? 'sel' : '')}
+                title={p.relativePath}
+                onClick={() => locate(nodeId(p))}
+              >
+                <Puzzle />
+                <span>
+                  {p.manifest.name}
+                  {p.conflict && ' · ' + p.relativePath}
+                </span>
+                <Flag pkg={p} />
+              </button>
+            ))}
+          </div>
+        ))}
         {g.absent
           .filter((p) => matches(p.pluginId))
           .map((p) => (
@@ -162,13 +135,54 @@ export function Details({
   const lifecycle = (title: string, kind: string, part?: string) => (
     <button onClick={() => plan(title, { kind, pluginId, part })}>{title}</button>
   )
+  const ports = endpoints(g)
   const parts = p?.manifest.parts ?? (id === g.console.pluginId ? g.console.parts : [])
   return (
     <div className="stack">
       <h2>{only ? '当前连接' : (p?.manifest.name ?? id)}</h2>
+      <Info title={only ? '端口路径' : '插件详情'}>
+        <h3>{p?.manifest.name ?? '管理台'}</h3>
+        <code>{pluginId}</code>
+        {!only && p && (
+          <>
+            <dl>
+              <dt>发现路径</dt>
+              <dd>{p.relativePath}</dd>
+              <dt>磁盘版本</dt>
+              <dd>{p.manifest.version}</dd>
+              <dt>安装版本</dt>
+              <dd>{p.installedVersion ?? '未安装'}</dd>
+              <dt>加载版本</dt>
+              <dd>{p.loadedVersion ?? '—'}</dd>
+              <dt>授权</dt>
+              <dd>
+                {p.trusted ? p.grants.join('、') || '无' : '未信任'} · {p.enabled ? '已启用' : '已停用'}{' '}
+                · {p.effective ? '生效' : '未生效'}
+              </dd>
+              <dt>故障</dt>
+              <dd>{p.fault || '无'}</dd>
+            </dl>
+            <h3>来源与摘要</h3>
+            {p.manifest.source}
+            <code>{p.digest}</code>安装摘要 <code>{p.installedDigest}</code>
+          </>
+        )}
+        {!only &&
+          parts.flatMap((part) =>
+            part.ports.map((x) => (
+              <p key={part.id + '/' + x.id}>
+                {part.id}/{x.id} · {x.contract} · {x.version}
+              </p>
+            )),
+          )}
+        {[...g.bindings, ...g.retainedBindings, ...g.detached].filter(related).map((l) => (
+          <p key={linkId(l)}>
+            <code>{linkId(l)}</code>
+          </p>
+        ))}
+      </Info>
       {!only && (
         <>
-          <code>{pluginId}</code>
           {p && (
             <>
               <Flag pkg={p} />
@@ -188,28 +202,7 @@ export function Details({
                     : p.trusted && lifecycle('启用插件', 'enable'))}
               </div>
               {p.pendingRestart && <aside>待重启 · 核对信任和启用状态后重启宿主并重新登录。</aside>}
-              <dl>
-                <dt>发现路径</dt>
-                <dd>{p.relativePath}</dd>
-                <dt>磁盘版本</dt>
-                <dd>{p.manifest.version}</dd>
-                <dt>安装版本</dt>
-                <dd>{p.installedVersion ?? '未安装'}</dd>
-                <dt>加载版本</dt>
-                <dd>{p.loadedVersion ?? '—'}</dd>
-                <dt>授权</dt>
-                <dd>
-                  {p.trusted ? p.grants.join('、') || '无' : '未信任'} ·{' '}
-                  {p.enabled ? '已启用' : '已停用'} · {p.effective ? '生效' : '未生效'}
-                </dd>
-                <dt>故障</dt>
-                <dd>{p.fault || '无'}</dd>
-              </dl>
-              <details>
-                <summary>来源与摘要</summary>
-                {p.manifest.source}
-                <code>{p.digest}</code>安装摘要 <code>{p.installedDigest}</code>
-              </details>
+              {p.fault && <aside>{p.fault}</aside>}
             </>
           )}
           {!p && id !== g.console.pluginId && <aside>文件缺失，请恢复文件并重新扫描。</aside>}
@@ -218,9 +211,11 @@ export function Details({
               const state = p?.parts.find((x) => x.id === part.id)
               return (
                 <div key={part.id}>
-                  <b>
-                    {part.id} · {part.optional ? '可选' : '必需'} {state?.fault}
-                  </b>
+                  {(parts.length > 1 || state?.fault) && (
+                    <b>
+                      {part.id} · {part.optional ? '可选' : '必需'} {state?.fault}
+                    </b>
+                  )}
                   {part.optional &&
                     p?.installed &&
                     lifecycle(
@@ -234,7 +229,7 @@ export function Details({
                       key={x.id}
                       onClick={() => pick(id + '/' + part.id + '/' + x.id)}
                     >
-                      {x.direction === 'input' ? '输入' : '输出'} · {x.contract} · {x.id}
+                      {x.direction === 'input' ? '输入' : '输出'} · {portDisplay(x.contract).short}
                     </button>
                   ))}
                 </div>
@@ -243,8 +238,9 @@ export function Details({
         </>
       )}
       {g.bindings.filter(related).map(({ from, to }) => (
-        <div key={from + to}>
-          <code>{linkId({ from, to })}</code>
+        <div className="binding" key={from + to}>
+          <b>{portDisplay(ports.get(from)?.contract ?? ports.get(to)?.contract ?? from).short}</b>
+          <Route graph={g} link={{ from, to }} connected />
           {(!live(g, from) || !live(g, to)) && <div className="warn">已绑定，未生效</div>}
           <div className="actions">
             <button onClick={() => plan('确认断开', { kind: 'disconnect', from, to })}>断开</button>
@@ -254,15 +250,17 @@ export function Details({
         </div>
       ))}
       {g.retainedBindings.filter(related).map(({ from, to, reason: r }) => (
-        <div key={from + to}>
+        <div className="binding" key={from + to}>
+          <b>{portDisplay(ports.get(from)?.contract ?? ports.get(to)?.contract ?? from).short}</b>
           保留的选择 · 未生效，占用自动连接名额 · {reason(r)}
-          <code>{linkId({ from, to })}</code>
+          <Route graph={g} link={{ from, to }} removed />
           <button onClick={() => plan('释放选择', { kind: 'disconnect', from, to })}>释放选择</button>
         </div>
       ))}
       {g.detached.filter(related).map(({ from, to }) => (
-        <div key={from + to}>
-          已主动断开 <code>{linkId({ from, to })}</code>
+        <div className="binding" key={from + to}>
+          <b>{portDisplay(ports.get(from)?.contract ?? ports.get(to)?.contract ?? from).short}</b>
+          已主动断开 <Route graph={g} link={{ from, to }} removed />
           <button onClick={() => plan('确认连接', { kind: 'connect', from, to })}>重新连接</button>
         </div>
       ))}

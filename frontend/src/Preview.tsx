@@ -1,13 +1,5 @@
-import {
-  ChevronDown,
-  Puzzle,
-  Server,
-  Link2,
-  Unlink,
-  ArrowRight,
-  FilePlus2,
-  FileMinus2,
-} from 'lucide-react'
+import { Info } from './Info'
+import { Puzzle, Server, Link2, Unlink, ArrowRight, FilePlus2, FileMinus2 } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { useEffect, useRef, useState } from 'react'
 import { Rejection } from './api'
@@ -48,7 +40,17 @@ function packageName(graph: Graph, key: string) {
   if (id === graph.console.pluginId) return '管理台'
   return graph.packages.find((p) => p.manifest.pluginId === id)?.manifest.name ?? '缺失的插件'
 }
-function Route({ graph, link, removed }: { graph: Graph; link: Link; removed: boolean }) {
+export function Route({
+  graph,
+  link,
+  removed,
+  connected,
+}: {
+  graph: Graph
+  link: Link
+  removed?: boolean
+  connected?: boolean
+}) {
   const endpoint = (k: string) => {
     const Icon = owner(k) === graph.console.pluginId ? Server : Puzzle
     return (
@@ -59,10 +61,11 @@ function Route({ graph, link, removed }: { graph: Graph; link: Link; removed: bo
     )
   }
   return (
-    <span className={'pathView ' + (removed ? 'cut' : '')}>
+    <span className={'pathView ' + (removed ? 'cut' : connected ? 'connected' : '')}>
       {endpoint(link.from)}
       <span className="track" aria-label={removed ? '断开' : '连接'} role="img">
-        {removed ? <Unlink /> : <ArrowRight />}
+        {removed && <Unlink />}
+        <ArrowRight />
       </span>
       {endpoint(link.to)}
     </span>
@@ -78,53 +81,48 @@ function Connections({
   removed?: boolean
 }) {
   if (!links.length) return null
-  const ports = endpoints(graph)
   const first = links[0]
   const single = links.every(
     (l) => owner(l.from) === owner(first.from) && owner(l.to) === owner(first.to),
   )
   const Icon = removed ? Unlink : Link2
   return (
-    <details
+    <Info
+      title={(removed ? '断开' : '新增') + ' ' + links.length + ' 个连接'}
       className={'connections ' + (removed ? 'lostLinks' : '')}
-      onToggle={(e) => {
-        if (e.currentTarget.open) e.currentTarget.scrollIntoView?.({ block: 'nearest' })
-      }}
+      trigger={
+        <>
+          {single ? (
+            <Route graph={graph} link={first} removed={removed} />
+          ) : (
+            <span className="actions">
+              <Icon />
+              {removed ? '断开连接' : '新增连接'}
+            </span>
+          )}
+          <b>
+            {removed ? '−' : '+'}
+            {links.length}
+          </b>
+        </>
+      }
     >
-      <summary aria-label={(removed ? '断开' : '新增') + ' ' + links.length + ' 个连接'}>
-        {single ? (
-          <Route graph={graph} link={first} removed={removed} />
-        ) : (
-          <span className="actions">
-            <Icon />
-            {removed ? '断开连接' : '新增连接'}
-          </span>
-        )}
-        <b>
-          {removed ? '−' : '+'}
-          {links.length}
-        </b>
-        <ChevronDown className="fold" />
-      </summary>
-      {links.map((l) => {
-        const port = ports.get(owner(l.from) === graph.console.pluginId ? l.to : l.from)
-        return (
-          <div key={linkId(l)}>
-            {!single && <Route graph={graph} link={l} removed={removed} />}
-            {port && purpose(port)}
-          </div>
-        )
-      })}
-      <details>
-        <summary>端口路径</summary>
-        {links.map((l) => (
-          <div key={linkId(l)}>
-            <code>{linkId(l)}</code>
-          </div>
-        ))}
-      </details>
-    </details>
+      <Paths graph={graph} links={links} removed={removed} />
+    </Info>
   )
+}
+function Paths({ graph, links, removed = false }: { graph: Graph; links: Link[]; removed?: boolean }) {
+  const ports = endpoints(graph)
+  return links.map((l) => {
+    const port = ports.get(owner(l.from) === graph.console.pluginId ? l.to : l.from)
+    return (
+      <div className="pathInfo" key={linkId(l)}>
+        <Route graph={graph} link={l} removed={removed} />
+        {port && purpose(port)}
+        <code>{linkId(l)}</code>
+      </div>
+    )
+  })
 }
 function Impact({
   before,
@@ -212,10 +210,10 @@ function Impact({
           </aside>
         ))}
       {compact && (lost.length || added.length) ? (
-        <details>
-          <summary>连接详情</summary>
-          {routes}
-        </details>
+        <Info title="查看端口路径">
+          <Paths graph={before} links={lost} removed />
+          <Paths graph={after} links={added} />
+        </Info>
       ) : (
         routes
       )}

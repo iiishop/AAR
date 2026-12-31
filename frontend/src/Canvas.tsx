@@ -1,3 +1,4 @@
+import { Info } from './Info'
 import '@xyflow/react/dist/style.css'
 import {
   useViewport,
@@ -26,6 +27,7 @@ import {
 } from './graph'
 import { positions, type LayoutState } from './Layout'
 import { portDisplay } from './capabilities'
+import { routeWires } from './routing'
 import { wireChanges } from './wireChanges'
 import { Card, Wire } from './Nodes'
 import { Directory, Details } from './Directory'
@@ -61,6 +63,8 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
   const cancelled = useRef(false)
   const [selected, select] = useState<string>()
   const [detail, show] = useState<string>()
+  const [focusedWire, focusWire] = useState<string>()
+  const [focusedPort, focusPort] = useState<string>()
   const [line, setLine] = useState<Link>()
   const [start, setStart] = useState<string>()
   const [replace, setReplace] = useState<Link>()
@@ -296,6 +300,7 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
       pick,
       detail: inspect,
       hint: tell,
+      focusPort,
     },
   }))
   function changes(batch: NodeChange[]) {
@@ -327,71 +332,96 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
       )
     }),
   )
-  const bottom = Math.max(...nodes.map((n) => n.position.y + (n.measured?.height ?? 0)))
-  const edges: Edge[] = [...g.bindings, ...affected.filter((l) => delta.get(linkId(l)) === 'added')].map(
-    (l, i) => {
-      const change = delta.get(linkId(l))
-      // Leave a separate lane for the proposed route when both turn back to the same input.
-      const rewire = change === 'added' && affected.some((old) => delta.get(linkId(old)) === 'removed')
-      const lane = rewire ? 5 : i % 4
-      const source = owner(l.from),
-        target = owner(l.to)
-      const stroke =
-        change === 'removed' || change === 'inactive'
-          ? '#b53463'
-          : change
-            ? '#4f46d5'
-            : !preview && (selected === source || selected === target)
-              ? '#5255df'
-              : '#818cf8'
-      return {
-        id: linkId(l),
-        zIndex: change || pulse === linkId(l) ? 1 : 0,
-        ariaLabel:
-          (change
-            ? { added: '拟新增', removed: '拟断开', activated: '将生效', inactive: '将失效' }[change] +
-              ' '
-            : '') + linkId(l),
-        domAttributes: {
-          onKeyDown: (event: React.KeyboardEvent<SVGGElement>) => {
-            if (event.key === 'Enter' || event.key === ' ') {
-              event.preventDefault()
-              inspect(source, l)
-            }
-          },
-        },
-        source,
-        target,
-        sourceHandle: l.from,
-        targetHandle: l.to,
-        type: 'wire',
-        data: {
-          pulse: pulse === linkId(l),
-          change,
-          turn: bottom + (rewire ? 16 : 32 + lane * 12),
-          lane,
-        },
-        style: {
-          stroke,
-          strokeWidth: change ? 4 : 2.3,
-          strokeDasharray:
-            change === 'added' ? `${8 / Math.min(1, zoom)} ${5 / Math.min(1, zoom)}` : undefined,
-        },
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          color: stroke,
-          width: change ? 7 : 10,
-          height: change ? 7 : 10,
-        },
-        label:
-          change === 'inactive'
-            ? '将失效'
-            : !change && (!live(g, l.from) || !live(g, l.to))
-              ? '已绑定，未生效'
-              : undefined,
-      }
-    },
+  const links = useMemo(
+    () => [...g.bindings, ...(after?.bindings.filter((l) => delta.get(linkId(l)) === 'added') ?? [])],
+    [g, after, delta],
   )
+  const paths = useMemo(() => {
+    const boxes = [],
+      terminals = []
+    for (const [id, position] of Object.entries(coords)) {
+      const size = measurements[id]
+      const node = flow.getInternalNode(id)
+      if (!size?.width || !size.height || !node) continue
+      boxes.push({ ...position, width: size.width, height: size.height })
+      const handles = node.internals.handleBounds
+      for (const h of [...(handles?.source ?? []), ...(handles?.target ?? [])]) {
+        if (h.id)
+          terminals.push({
+            key: h.id,
+            x: position.x + h.x + (h.type === 'source' ? h.width : 0),
+            y: position.y + h.y + h.height / 2,
+          })
+      }
+    }
+    return routeWires(boxes, terminals, links)
+  }, [coords, measurements, links, flow, initialized])
+  const edges: Edge[] = links.map((l) => {
+    const change = delta.get(linkId(l))
+    const source = owner(l.from),
+      target = owner(l.to)
+    const port = focusedPort ?? start
+    const chosen = focusedWire ?? (line && linkId(line))
+    const emphasize = after
+      ? !!change
+      : port
+        ? port === l.from || port === l.to
+        : chosen
+          ? chosen === linkId(l)
+          : selected === source || selected === target
+    const dimmed = !emphasize && !!(delta.size || port || chosen || selected)
+    const stroke =
+      change === 'removed' || change === 'inactive'
+        ? '#b53463'
+        : change
+          ? '#4f46d5'
+          : emphasize
+            ? '#5255df'
+            : '#818cf8'
+    return {
+      id: linkId(l),
+      zIndex: focusedWire === linkId(l) ? 3 : emphasize || pulse === linkId(l) ? 1 : 0,
+      ariaLabel:
+        (change
+          ? { added: '拟新增', removed: '拟断开', activated: '将生效', inactive: '将失效' }[change] + ' '
+          : '') + linkId(l),
+      domAttributes: {
+        onFocus: () => focusWire(linkId(l)),
+        onBlur: () => focusWire(undefined),
+        onKeyDown: (event: React.KeyboardEvent<SVGGElement>) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            inspect(source, l)
+          }
+        },
+      },
+      source,
+      target,
+      sourceHandle: l.from,
+      targetHandle: l.to,
+      type: 'wire',
+      data: { pulse: pulse === linkId(l), change, points: paths.get(linkId(l)) },
+      style: {
+        stroke,
+        opacity: dimmed ? 0.27 : 1,
+        strokeWidth: change || emphasize ? 4 : 2.5,
+        strokeDasharray:
+          change === 'added' ? `${8 / Math.min(1, zoom)} ${5 / Math.min(1, zoom)}` : undefined,
+      },
+      markerEnd: {
+        type: MarkerType.ArrowClosed,
+        color: stroke,
+        width: change || emphasize ? 8 : 12,
+        height: change || emphasize ? 8 : 12,
+      },
+      label:
+        change === 'inactive'
+          ? '将失效'
+          : !change && (!live(g, l.from) || !live(g, l.to))
+            ? '已绑定，未生效'
+            : undefined,
+    }
+  })
   function saveView() {
     layout.update({ viewport: flow.getViewport(), nodes: coords })
   }
@@ -463,8 +493,7 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
               <div className="stack candidates">
                 <h2>{replace ? '改接' : '选择端口'}</h2>
                 <strong>{portName(start)}</strong>
-                <details>
-                  <summary>端口标识</summary>
+                <Info title="端口标识">
                   {[...ports.keys()].map((k) => (
                     <p key={k}>
                       {portName(k)}
@@ -474,7 +503,7 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
                       </code>
                     </p>
                   ))}
-                </details>
+                </Info>
                 {[...ports.keys()]
                   .filter((k) => k !== start)
                   .sort((a, b) => Number(!!check(a)) - Number(!!check(b)))
@@ -524,6 +553,9 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
                 clear()
                 select(undefined)
               }
+            }}
+            onNodeClick={(event, node) => {
+              if (!(event.target as Element).closest('button,.port')) inspect(node.id)
             }}
             onEdgeClick={(_, e) => inspect(e.source, { from: e.sourceHandle!, to: e.targetHandle! })}
             onConnectStart={(_, p) => {

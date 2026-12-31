@@ -1,3 +1,4 @@
+import { Info } from './Info'
 import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { LogOut, ShieldCheck } from 'lucide-react'
 import { Brand } from './Brand'
@@ -57,16 +58,16 @@ function Navigation({
     <nav>
       {visible.map(link)}
       {items.length > 4 && (
-        <details key={route}>
-          <summary
-            className={
-              items.some((x) => !visible.includes(x) && impacted.includes(x.id)) ? 'atRisk' : undefined
-            }
-          >
-            更多
-          </summary>
-          <div>{items.filter((x) => !visible.includes(x)).map(link)}</div>
-        </details>
+        <Info
+          key={route}
+          title="更多页面"
+          trigger="更多"
+          className={
+            items.some((x) => !visible.includes(x) && impacted.includes(x.id)) ? 'atRisk' : undefined
+          }
+        >
+          <div className="morePages">{items.filter((x) => !visible.includes(x)).map(link)}</div>
+        </Info>
       )}
     </nav>
   )

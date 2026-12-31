@@ -1,8 +1,9 @@
+import { Info } from './Info'
 import {
   CircleCheck,
   CirclePause,
   FolderSearch,
-  Info,
+  Info as InfoIcon,
   PanelsTopLeft,
   RefreshCw,
   RotateCcw,
@@ -118,10 +119,9 @@ export function Recovery({
                               </strong>
                             )}
                           </div>
-                          <details>
-                            <summary>面板标识</summary>
+                          <Info title="面板标识">
                             <code>{panel.panelId}</code>
-                          </details>
+                          </Info>
                           {!panel.active && panel.reason && (
                             <p>
                               {reason(panel.reason)}
@@ -249,7 +249,7 @@ export function Recovery({
               </dl>
               {status.diagnostics.map(({ code, message }, index) => (
                 <div className={'diagnostic ' + (code.startsWith('plugins_') ? '' : 'warn')} key={index}>
-                  {code.startsWith('plugins_') ? <Info /> : <TriangleAlert />}
+                  {code.startsWith('plugins_') ? <InfoIcon /> : <TriangleAlert />}
                   {help[code] ?? message}
                 </div>
               ))}

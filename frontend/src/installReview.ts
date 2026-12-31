@@ -1,3 +1,4 @@
+import { permissionKeys } from './capabilities'
 import type { Graph, Package, Upload } from './graph'
 import type { Plan } from './Preview'
 
@@ -29,7 +30,7 @@ export function allowed(phase: Phase): Intent[] {
 
 export function choose(review: Review, intent: Intent): Review {
   if (!allowed(review.phase).includes(intent)) return review
-  const permissions = review.item.manifest.permissions
+  const permissions = permissionKeys(review.item.manifest)
   // Switching between management actions keeps only the user's individual selections.
   if (review.phase === 'disk_manage' && permissions.length > 1) return { ...review, intent }
   // A single indivisible scope is the proposal. The consent button commits it.
@@ -73,8 +74,10 @@ export function reconcile(previous: Review, graph: Graph): Review {
 }
 
 export function plans(review: Review): Plan[] {
-  const { item, phase, reviewGraph: base, intent, grants } = review
+  const { item, phase, reviewGraph: base, intent } = review
   if (!intent || !allowed(phase).includes(intent)) return []
+  const keys = permissionKeys(item.manifest)
+  const grants = keys.filter((key) => review.grants.includes(key))
   const pluginId = item.manifest.pluginId
   const disk = phase === 'disk_install'
   const manage = phase === 'disk_manage'
@@ -94,10 +97,7 @@ export function plans(review: Review): Plan[] {
     ],
   })
   if (intent === 'install')
-    return [
-      plan('install', '仅安装'),
-      ...(!item.manifest.permissions.length ? [plan('activate', '安装并启用')] : []),
-    ]
+    return [plan('install', '仅安装'), ...(!keys.length ? [plan('activate', '安装并启用')] : [])]
   if (intent === 'trust') return [plan(intent, grants.length ? '替换授权' : '清空授权')]
   return [plan(intent, manage ? '授权并启用' : '同意并启用')]
 }

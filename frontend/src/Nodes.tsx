@@ -2,7 +2,7 @@ import {
   Handle,
   Position,
   BaseEdge,
-  getBezierPath,
+  getSmoothStepPath,
   type EdgeProps,
   type NodeProps,
   type Node,
@@ -18,6 +18,8 @@ import {
   Server,
   Puzzle,
 } from 'lucide-react'
+import { rounded } from './routing'
+import type { Point } from './graph'
 import { portDisplay } from './capabilities'
 import { type Package, type Graph, type Port, type Part, reason } from './graph'
 
@@ -49,6 +51,7 @@ type Data = {
   check: (key: string) => string
   pick: (key: string) => void
   detail: (id: string) => void
+  focusPort: (key?: string) => void
   hint: (text: string) => void
 }
 export function Card({ data, id }: NodeProps<Node<Data>>) {
@@ -91,7 +94,11 @@ export function Card({ data, id }: NodeProps<Node<Data>>) {
         />
         <button
           className="plain nodrag"
-          onFocus={() => why && hint(why)}
+          onFocus={() => {
+            data.focusPort(key)
+            if (why) hint(why)
+          }}
+          onBlur={() => data.focusPort()}
           onClick={() => pick(key)}
           aria-label={key + ' ' + label + ' · ' + x.contract + ' · ' + short}
           aria-description={
@@ -154,68 +161,26 @@ export function Card({ data, id }: NodeProps<Node<Data>>) {
 }
 export function Wire(props: EdgeProps) {
   const { sourceX: x, sourceY: y, targetX: u, targetY: v, markerEnd, style, data } = props
-  const back = x >= u
-  const turn = Number(data?.turn)
-  const radius = 16
-  const lane = Number(data?.lane ?? 0) * 8
-  const [curve, cx, cy] = getBezierPath(props)
-  const path = back
-    ? [
-        'M',
-        x,
-        y,
-        'h',
-        radius + lane,
-        'q',
-        radius,
-        0,
-        radius,
-        radius,
-        'V',
-        turn - radius,
-        'q',
-        0,
-        radius,
-        -radius,
-        radius,
-        'H',
-        u - radius - lane,
-        'q',
-        -radius,
-        0,
-        -radius,
-        -radius,
-        'V',
-        v + radius,
-        'q',
-        0,
-        -radius,
-        radius,
-        -radius,
-        'H',
-        u,
-      ].join(' ')
-    : curve
+  const track = data?.points as Point[] | undefined
+  const [fallback, mx, my] = getSmoothStepPath(props)
+  const path = track ? rounded([{ x, y }, ...track, { x: u, y: v }]) : fallback
+  const marker = track?.[0] ?? { x: mx, y: my }
   return (
     <>
       <BaseEdge
         path={path}
         style={style}
         markerEnd={markerEnd}
-        interactionWidth={18}
+        interactionWidth={15}
         label={props.label}
         labelStyle={{ fontSize: 12, fill: '#8c4a0c' }}
-        labelX={(x + u) / 2}
-        labelY={back ? turn : (y + v) / 2}
+        labelX={marker.x}
+        labelY={marker.y}
       />
       {data?.pulse ? <path d={path} pathLength={1} className="wireSuccess" aria-hidden="true" /> : null}
       {data?.change ? <path d={path} pathLength={1} className="wireTrace" aria-hidden="true" /> : null}
       {data?.change === 'removed' && (
-        <g
-          className="cutMark"
-          transform={`translate(${back ? x + 32 + lane : cx} ${back ? y + 32 : cy})`}
-          pointerEvents="none"
-        >
+        <g className="cutMark" transform={`translate(${marker.x} ${marker.y})`} pointerEvents="none">
           <circle r="18" fill="#fff1f5" stroke="#b53463" strokeWidth="2" />
           <Unlink x={-11} y={-11} color="#a52650" />
         </g>

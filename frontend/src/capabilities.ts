@@ -62,9 +62,14 @@ export function purpose(port: Port) {
   return scope(port).description
 }
 
+export function permissionKeys(manifest: Manifest) {
+  return [...new Set(manifest.permissions)]
+}
+
 export function permissions(manifest: Manifest) {
+  const keys = permissionKeys(manifest)
   const ports = manifest.parts.flatMap((part) => part.ports)
-  return manifest.permissions.map((key, index) => {
+  return keys.map((key, index) => {
     const group = ports.filter((p) => p.permission === key)
     const distinct = new Map(group.map(scope).map((value) => [value.description, value]))
     if (distinct.has(read.description) && distinct.has(write.description)) {
@@ -72,7 +77,7 @@ export function permissions(manifest: Manifest) {
       distinct.set(read.description, edit)
     }
     const items = distinct.size ? [...distinct.values()] : [unknown]
-    const name = manifest.permissions.length > 1 ? '权限 ' + (index + 1) + ' · ' : ''
+    const name = keys.length > 1 ? '权限 ' + (index + 1) + ' · ' : ''
     return {
       key,
       items,
