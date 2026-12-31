@@ -1423,3 +1423,89 @@ it('keeps settings and the draft open if a query is bound only on a sibling part
     location.hash = ''
   }
 })
+
+it('confirms only the selected detached host input at the displayed graph revision', async () => {
+  const query = { from: 'host.console/main/q', to: 'demo/main/q' }
+  const command = { from: 'host.console/main/c', to: 'demo/main/c' }
+  const detached = [query, command, { from: 'host.console/main/q', to: 'demo/other/q' }]
+  const graph = {
+    subjectId: 'subject',
+    revision: 4,
+    console: { pluginId: 'host.console', parts: [] },
+    bindings: [] as typeof detached,
+    compatibility: detached.map((l) => ({ ...l, reason: 'detached' })),
+    detached,
+    gaps: [{ port: query.to, missing: 1, reason: 'unbound' }],
+    packages: [
+      {
+        enabled: true,
+        trusted: true,
+        grants: ['read'],
+        digest: '1',
+        manifest: {
+          pluginId: 'demo',
+          parts: [
+            {
+              id: 'main',
+              ports: [
+                { id: 'q', direction: 'input', contract: 'Host.Plugins.Query', permission: 'read' },
+                {
+                  id: 'c',
+                  direction: 'input',
+                  contract: 'Host.Plugins.Command',
+                  permission: 'write',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+  }
+  const post = vi.fn(async (_path: string, _options: RequestInit) => {
+    graph.bindings = [query]
+    graph.compatibility = graph.compatibility.slice(1)
+    return Response.json(graph)
+  })
+  const data = mount(post)
+  data['plugins/graph'] = graph
+  data['host/panels'] = {
+    revision: 1,
+    panels: [
+      {
+        ...panel,
+        panelId: 'demo/main/ui',
+        pluginId: 'demo',
+        enabled: true,
+        reason: 'inactive',
+        fault: null,
+      },
+    ],
+  }
+  const reconnect = await screen.findByText('重新连接 · 读取插件图')
+  expect(screen.queryByText('重新连接 · 管理插件')).toBeNull()
+  fireEvent.click(reconnect)
+  fireEvent.click(screen.getByText('取消'))
+  expect(post).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByText('重新连接 · 读取插件图'))
+  const apply = screen.getByText('确认重连')
+  fireEvent.click(apply)
+  fireEvent.click(apply)
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+  expect(post.mock.calls[0][0]).toBe('/api/plugins/commit')
+  expect(JSON.parse(String(post.mock.calls[0][1].body))).toEqual({
+    expectedSubjectId: 'subject',
+    expectedRevision: 4,
+    changeId: expect.any(String),
+    actions: [{ kind: 'connect', ...query }],
+  })
+})
+
+it('offers the real folder chooser next to the empty panel message', async () => {
+  const data = mount(vi.fn())
+  data['plugins/graph'] = { subjectId: 'subject', packages: [], gaps: [] }
+  data['host/panels'] = { revision: 1, panels: [] }
+  const empty = await screen.findByText('未发现面板')
+  expect(empty.closest('section')!.contains(screen.getByText('选择文件夹'))).toBe(true)
+  expect(screen.queryByText('拖入插件文件夹')).toBeNull()
+})

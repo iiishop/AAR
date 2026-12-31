@@ -94,6 +94,9 @@ public partial class PluginTests
         Assert.False(Flag(Node(g, "c"), "installed"));
         var status = await Post(Call, new { launchToken = token, contract = PluginsCommand, operation = "rescan" });
         Assert.Equal(expectedSubjectId, status["subjectId"]!.GetValue<Guid>());
+        Assert.True(Flag(status, "ready"));
+        Assert.True(Flag(status, "pluginsDirectoryExists"));
+        Assert.Equal(3, status.AsObject().Count);
     }
 
     [Fact]

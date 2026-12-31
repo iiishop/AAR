@@ -27,12 +27,18 @@ export function useImport(host: Host) {
   const [loading, load] = useState(false)
   const controller = useRef<AbortController | null>(null)
   useEffect(() => () => controller.current?.abort(), [])
-  async function start(source: File[] | FileSystemEntry | null) {
+  async function start(source: File[] | FileSystemEntry | null | Promise<File[]>) {
     if (!host.writable || item || manual || controller.current || host.busy || host.stale) return
     load(true)
     const c = (controller.current = new AbortController())
     try {
       setProgress('正在读取文件夹…')
+      if (source instanceof Promise) {
+        source = await source
+        if (!source.length || source.some((file) => !file.webkitRelativePath))
+          throw Error(unreadable)
+      }
+      c.signal.throwIfAborted()
       const files = Array.isArray(source)
         ? source.map((file) => ({
             file,
@@ -49,11 +55,13 @@ export function useImport(host: Host) {
     } catch (e) {
       if (!c.signal.aborted)
         setProgress(
-          e instanceof Rejection
-            ? reason(e.message)
-            : e instanceof TypeError
-              ? '暂存结果未知，请核对连接'
-              : (e as Error).message,
+          e instanceof DOMException
+            ? unreadable
+            : e instanceof Rejection
+              ? reason(e.message)
+              : e instanceof TypeError
+                ? '暂存结果未知，请核对连接'
+                : (e as Error).message,
         )
     } finally {
       if (controller.current === c) {
@@ -101,6 +109,78 @@ export function useImport(host: Host) {
   }
 }
 type Importer = ReturnType<typeof useImport>
+const unreadable = '无法读取拖入的文件夹，请点「选择文件夹」'
+
+// Let the browser populate webkitRelativePath. Enumerating a dropped directory
+// with readEntries can fail for a sandboxed document with an opaque origin.
+export function FolderDrop({
+  state,
+  active,
+  finish,
+}: {
+  state: Importer
+  active: boolean
+  finish: () => void
+}) {
+  const [pending, setPending] = useState<{ resolve: (files: File[]) => void }>()
+  useEffect(() => {
+    if (!pending) return
+    function end() {
+      pending?.resolve([])
+      setPending(undefined)
+    }
+    if (!state.loading) {
+      end()
+      return
+    }
+    // Some browsers accept the drop but never dispatch change on read failure.
+    const timer = setTimeout(end, 12000)
+    return () => clearTimeout(timer)
+  }, [state.loading, pending])
+  if (!active && !pending) return null
+  return (
+    <input
+      type="file"
+      tabIndex={-1}
+      aria-hidden="true"
+      className="folderDrop"
+      hidden={!active}
+      {...{ webkitdirectory: '' }}
+      onDragEnter={(e) => e.stopPropagation()}
+      onDragOver={(e) => e.stopPropagation()}
+      onDrop={(e) => {
+        const items = Array.from(e.dataTransfer.items).filter((i) => i.kind === 'file')
+        if (!('webkitdirectory' in e.currentTarget) || items.length !== 1) return
+        let entry
+        try {
+          entry = items[0].webkitGetAsEntry?.()
+        } catch {
+          /* browser denied access */
+        }
+        if (!entry) {
+          e.preventDefault()
+          e.stopPropagation()
+          finish()
+          state.setProgress(unreadable)
+          return
+        }
+        if (!entry.isDirectory) return
+        e.stopPropagation()
+        finish()
+        const files = new Promise<File[]>((resolve) => {
+          setPending({ resolve })
+        })
+        void state.start(files)
+      }}
+      onChange={(e) => {
+        const files = Array.from(e.currentTarget.files ?? [])
+        e.currentTarget.value = ''
+        pending?.resolve(files)
+        setPending(undefined)
+      }}
+    />
+  )
+}
 export function ImportButtons({ state, host }: { state: Importer; host: Host }) {
   const input = useRef<HTMLInputElement>(null)
   return (

@@ -102,7 +102,15 @@ export interface AarPluginUiHost {
   plugins: { stageReview(files: StageFile[], targetPort?: string): Promise<ReviewResult> }
   ports: {
     query<T>(params: PluginsCall & { contract: 'Host.Plugins.Query' }): Promise<T>
-    command<T>(params: PluginsCall & { contract: 'Host.Plugins.Command' }): Promise<T>
+    command(
+      params: PluginsCall & { contract: 'Host.Plugins.Command'; operation: 'rescan' },
+    ): Promise<Pick<Status, 'subjectId' | 'ready' | 'pluginsDirectoryExists'>>
+    command<T>(
+      params: PluginsCall & {
+        contract: 'Host.Plugins.Command'
+        operation: 'commit' | 'save-layout'
+      },
+    ): Promise<T>
     query(params: StatusQuery): Promise<StatusSnapshot>
     command(params: Rescan): Promise<Status>
     command(params: Change): Promise<Config>

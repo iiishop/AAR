@@ -75,6 +75,8 @@ npm run dev
 - 面板通过 `host.ports.query({operation:'get', targetPort: host.context.pluginId + '/main/edit'})` 读取本插件绑定的设置页。直接调用 `ports.command` 保存需传 `operation: 'save'`、目标、字段值 `payload`、上下文对应的 `expectedSubjectId` 和 `expectedRevision`、读取到的 `expectedSettingsRevision` 以及唯一 `changeId`。失败先核对当前值，勿盲目重发。定制设置页优先使用宿主草稿接口。
 - 仅授权可信代码。脚本可看到本页输入并调用本插件获权端口。宿主通过 `/api/ports/ui-launch` 签发短期资源地址，隔离框通过 MessageChannel 请求宿主代调 `/api/ports/ui-call`。插件无需管理凭据。反向代理须保留浏览器看到的回环 Host 和端口，避免资源被 CSP 拦截。变更包内任一文件后重新核对整包并授权。纯前端使用 `declarative` 即可，含 DLL 的包仍需重启。
 
+若主动断开面板自身的宿主输入，打开「宿主恢复 → 面板恢复」，在对应面板选择「重新连接」并核对能力与端口，点「确认重连」。每次只恢复所选连接。已撤回的权限需要另行核对安装与授权。空宿主可在「未发现面板」下直接选择文件夹。
+
 ## 独立构建与替换连接面板
 
 从仓库根目录执行以下命令。只改插件时无需编译管理台。
@@ -125,7 +127,7 @@ export async function mount(root, host) {
 ```
 
 - 定位请求由 `host.context.focus` 携带 `pluginId` 和每次变化的 `nonce`。用 `host.panel.setImpacted(ids)` 标记预览将移除的贡献，取消或结束时传空数组。工作区用 `host.panel.setDirty(true, draft)` 提交的字符串可在同会话内跨页面恢复，权限、绑定、包或主体变化时失效。
-- `snapshot` 返回 `graph`、`layout`、`layoutError`、`pluginsPath`、`panelOverrides` 和 `contributions`。布局不可用时仍能读图。查询操作 `preflight` 和命令操作 `commit` 共用顶层 `expectedSubjectId`、图的 `expectedRevision`、唯一 `changeId` 和 `payload.actions`。仅接受 connect、disconnect、enable、disable、revoke、uninstall。保存布局用 `save-layout`、布局自己的修订和 `payload: { viewport, nodes }`。冲突时从 `error.details.current` 核对布局并由用户决定如何合并。
+- `snapshot` 返回 `graph`、`layout`、`layoutError`、`pluginsPath`、`panelOverrides` 和 `contributions`。布局不可用时仍能读图。插件管理命令 `rescan` 仅返回 `subjectId`、`ready` 和 `pluginsDirectoryExists`，扫描后用 `snapshot` 核对插件变化。查询操作 `preflight` 和命令操作 `commit` 共用顶层 `expectedSubjectId`、图的 `expectedRevision`、唯一 `changeId` 和 `payload.actions`。仅接受 connect、disconnect、enable、disable、revoke、uninstall。保存布局用 `save-layout`、布局自己的修订和 `payload: { viewport, nodes }`。冲突时从 `error.details.current` 核对布局并由用户决定如何合并。
 - `host.plugins.stageReview([{path, file}], targetPort?)` 传包内相对路径、File 和可选的完整命令端口键。`host.navigation.reviewPlugin(pluginId)` 复核磁盘包。宿主验证实时权限后打开受信弹窗，用户确认后才执行安装和授权。两者返回 `outcome`（committed、cancelled 或 locate）及可选的 `pluginId`、`contributionId`。提交后重新读取快照。
 
 ## 升级与替换宿主状态

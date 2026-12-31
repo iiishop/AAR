@@ -479,3 +479,48 @@ it('adjusts a previously visible row only when the restored viewport clips it', 
   expect(document.activeElement).toBe(last)
   expect(reveal).toHaveBeenCalledWith({ block: 'nearest' })
 })
+
+it('routes a native folder drop through the chooser checks and discards a cancelled read', async () => {
+  const review = vi.fn().mockResolvedValue({ outcome: 'cancelled' })
+  const { container } = render(board(graph, { review }))
+  const work = container.querySelector('.work')!
+  const dataTransfer = {
+    types: ['Files'],
+    items: [{ kind: 'file', webkitGetAsEntry: () => ({ isDirectory: true }) }],
+  }
+  function drop() {
+    fireEvent.dragEnter(work, { dataTransfer })
+    const input = container.querySelector<HTMLInputElement>('.folderDrop')!
+    Object.defineProperty(input, 'webkitdirectory', { value: true, configurable: true })
+    expect(fireEvent.drop(input, { dataTransfer })).toBe(true)
+    return input
+  }
+  const first = drop()
+  fireEvent.click(button('取消读取'))
+  const next = drop()
+  const file = Object.assign(new File(['{}'], 'aar-plugin.json'), {
+    webkitRelativePath: 'same/aar-plugin.json',
+  })
+  fireEvent.change(first, { target: { files: [file] } })
+  expect(review).not.toHaveBeenCalled()
+  fireEvent.change(next, { target: { files: [file] } })
+  await waitFor(() => expect(review).toHaveBeenCalledTimes(1))
+  expect(review).toHaveBeenCalledWith([{ path: 'aar-plugin.json', file }])
+})
+it('gives a local chooser fallback when the sandbox rejects enumeration', async () => {
+  const review = vi.fn()
+  const { container } = render(board(graph, { review }))
+  const dir = {
+    isDirectory: true,
+    createReader: () => ({
+      readEntries: (_: unknown, fail: (e: DOMException) => void) =>
+        fail(new DOMException('A URI supplied to the API was malformed')),
+    }),
+  }
+  fireEvent.drop(container.querySelector('.work')!, {
+    dataTransfer: { types: ['Files'], items: [{ kind: 'file', webkitGetAsEntry: () => dir }] },
+  })
+  await screen.findByText('无法读取拖入的文件夹，请点「选择文件夹」')
+  expect(button('选择文件夹').getAttribute('aria-disabled')).toBe('false')
+  expect(review).not.toHaveBeenCalled()
+})

@@ -31,7 +31,7 @@ import { routeWires } from './routing'
 import { wireChanges } from './wireChanges'
 import { Card, Wire, Flag } from './Nodes'
 import { Directory, Details, directoryRows, useDirectoryReturn } from './Directory'
-import { ImportButtons, Manual, useImport } from './Install'
+import { FolderDrop, ImportButtons, Manual, useImport } from './Install'
 import { Preview, pages, type Plan } from './Preview'
 import type { Host } from './useHost'
 
@@ -616,6 +616,9 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
           void state.start(entry)
         }}
       >
+        {host.writable && (
+          <FolderDrop state={state} active={drag && accepting} finish={() => setDrag(false)} />
+        )}
         {drag && accepting && (
           <div className="dropTarget">
             <div>

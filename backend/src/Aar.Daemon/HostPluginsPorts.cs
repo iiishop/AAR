@@ -95,7 +95,12 @@ internal sealed partial class Management
                     store.RequireHealthy().PanelOverrides, contributions = ActiveContributions()
                 });
             }
-            if (!query && body.Operation == "rescan") return Results.Json(Status(true));
+            if (!query && body.Operation == "rescan")
+            {
+                // Only the status contracts authorize configuration and storage details.
+                var status = Status(true);
+                return Results.Json(new { status.SubjectId, status.Ready, status.PluginsDirectoryExists });
+            }
             if (query && body.Operation is "commit" or "save-layout" or "rescan") throw new HostError(403, "permission");
             var actions = body.Operation == (query ? "preflight" : "commit") ? GraphActions(body) : null;
             if (body.ExpectedSubjectId is not Guid id || body.ExpectedRevision is not long revision ||

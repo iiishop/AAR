@@ -1,3 +1,4 @@
+import { disconnected, Reconnect } from './PanelConnections'
 import { Info } from './Info'
 import {
   CircleCheck,
@@ -91,16 +92,23 @@ export function Recovery({
                 {!view.panels ? (
                   <p>面板状态待核对，请刷新状态。</p>
                 ) : !view.panels.length ? (
-                  <div className="empty">
-                    <Unplug />
-                    未发现面板
-                  </div>
+                  <>
+                    <div className="empty">
+                      <Unplug />
+                      未发现面板
+                    </div>
+                    {graph && <ImportButtons state={state} host={host} />}
+                  </>
                 ) : (
                   [...view.panels]
                     .sort((a, b) => Number(a.active) - Number(b.active))
                     .map((panel) => {
                       const pkg = graph?.packages.find(
                         (p) => p.manifest.pluginId === panel.pluginId,
+                      )
+                      const links = graph && pkg ? disconnected(graph, pkg, panel.panelId) : []
+                      const needsLink = links.some(({ to }) =>
+                        graph?.gaps.some((g) => g.port === to),
                       )
                       const verify = ['permission', 'untrusted', 'not_installed'].includes(
                         panel.reason ?? '',
@@ -130,7 +138,7 @@ export function Recovery({
                           <Info title="面板标识">
                             <code>{panel.panelId}</code>
                           </Info>
-                          {!panel.active && panel.reason && (
+                          {!panel.active && panel.reason && !needsLink && (
                             <p>
                               {reason(panel.reason)}
                               {!verify &&
@@ -151,7 +159,22 @@ export function Recovery({
                             ))}
                           {panel.fault && <p className="error">{panel.fault}</p>}
                           <div className="actions">
+                            {graph &&
+                              links.map((link) => (
+                                <Reconnect
+                                  key={JSON.stringify([
+                                    graph.revision,
+                                    pkg?.digest,
+                                    link.from,
+                                    link.to,
+                                  ])}
+                                  graph={graph}
+                                  host={host}
+                                  link={link}
+                                />
+                              ))}
                             {!panel.active &&
+                              !needsLink &&
                               (verify && pkg ? (
                                 <button disabled={locked} onClick={() => state.setItem(pkg)}>
                                   核对安装与授权
@@ -304,7 +327,7 @@ export function Recovery({
                     </button>
                   </article>
                 ))}
-                <ImportButtons state={state} host={host} />
+                {view.panels?.length !== 0 && <ImportButtons state={state} host={host} />}
               </section>
             )}
             {(state.item || state.manual) && (

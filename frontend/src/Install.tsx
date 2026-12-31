@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from 'react'
 import {
   FolderOpen,
   FolderInput,
-  UploadCloud,
   ShieldQuestion,
   Puzzle,
   RotateCcw,
@@ -114,10 +113,6 @@ export function ImportButtons({ state, host }: { state: Importer; host: Host }) 
         </div>
       )}
       <div className="foot">
-        <div className="label">
-          <UploadCloud />
-          拖入插件文件夹
-        </div>
         <div className="actions">
           <input
             type="file"
