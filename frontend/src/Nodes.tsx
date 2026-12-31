@@ -8,12 +8,13 @@ import {
   type Node,
 } from '@xyflow/react'
 import {
-  Box,
+  CirclePause,
+  ShieldQuestion,
   CircleAlert,
   CircleCheck,
   FolderSearch,
   RotateCcw,
-  TriangleAlert,
+  Files,
   Unlink,
   Server,
   Puzzle,
@@ -22,9 +23,9 @@ import { wirePaths, type WireRoute } from './routing'
 import { portDisplay } from './capabilities'
 import { type Package, type Graph, type Port, type Part, reason } from './graph'
 
-export function Flag({ pkg: p }: { pkg: Package }) {
+export function packageStatus(p: Package) {
   const [Icon, label, style] = p.conflict
-    ? ([TriangleAlert, '冲突', 'error'] as const)
+    ? ([Files, '冲突', 'error'] as const)
     : p.fault
       ? ([CircleAlert, '故障', 'error'] as const)
       : p.pendingRestart
@@ -32,12 +33,18 @@ export function Flag({ pkg: p }: { pkg: Package }) {
         : p.enabled && p.trusted
           ? ([CircleCheck, '已启用', 'ok'] as const)
           : p.installed
-            ? ([Box, '已安装', 'idle'] as const)
+            ? p.trusted
+              ? ([CirclePause, '已停用', 'idle'] as const)
+              : ([ShieldQuestion, '待授权', 'why'] as const)
             : ([FolderSearch, '已发现', 'idle'] as const)
+  return { Icon, label, style }
+}
+export function Flag({ pkg, compact = false }: { pkg: Package; compact?: boolean }) {
+  const { Icon, label, style } = packageStatus(pkg)
   return (
-    <span className={'flag ' + style}>
-      <Icon />
-      {label}
+    <span className={(compact ? 'state ' : 'flag ') + style}>
+      <Icon aria-hidden />
+      {compact && label === '已启用' ? null : label}
     </span>
   )
 }
@@ -125,16 +132,19 @@ export function Card({ data, id }: NodeProps<Node<Data>>) {
     )
   }
   return (
-    <div className={'node ' + (!p ? 'host ' : '') + (selected ? 'selected' : '') + ' ' + data.impact}>
+    <div
+      className={'node ' + (!p ? 'host ' : '') + (selected ? 'selected' : '') + ' ' + data.impact}
+    >
       <div className="head actions">
         <div className="logo">{p ? <Puzzle /> : <Server />}</div>
         <div className="name">
           <button className="plain nodrag" onClick={() => detail(id)} title={p?.manifest.name}>
             {p?.manifest.name ?? '管理台'}
           </button>
-          {p && g.packages.some((other) => other !== p && other.manifest.name === p.manifest.name) && (
-            <code title={id}>{p.manifest.pluginId}</code>
-          )}
+          {p &&
+            g.packages.some((other) => other !== p && other.manifest.name === p.manifest.name) && (
+              <code title={id}>{p.manifest.pluginId}</code>
+            )}
         </div>
         {p ? <Flag pkg={p} /> : <span className="flag">宿主</span>}
       </div>
@@ -199,7 +209,14 @@ export function Wire(props: EdgeProps) {
         ({ port, hub, name, trunk, tip }) =>
           hub && (
             <g key={name} opacity={style?.opacity} pointerEvents="none" className={name}>
-              <line x1={port.x} y1={port.y} x2={hub.x} y2={hub.y} stroke={trunkColor} strokeWidth={5} />
+              <line
+                x1={port.x}
+                y1={port.y}
+                x2={hub.x}
+                y2={hub.y}
+                stroke={trunkColor}
+                strokeWidth={5}
+              />
               {trunk && <path d={'M' + trunk} fill="none" stroke={trunkColor} strokeWidth={5} />}
               <circle cx={tip?.x ?? hub.x} cy={tip?.y ?? hub.y} r={5.5} fill={trunkColor} />
             </g>
@@ -213,10 +230,18 @@ export function Wire(props: EdgeProps) {
         strokeWidth={15}
         pointerEvents="stroke"
       />
-      {data?.pulse ? <path d={path} pathLength={1} className="wireSuccess" aria-hidden="true" /> : null}
-      {data?.change ? <path d={path} pathLength={1} className="wireTrace" aria-hidden="true" /> : null}
+      {data?.pulse ? (
+        <path d={path} pathLength={1} className="wireSuccess" aria-hidden="true" />
+      ) : null}
+      {data?.change ? (
+        <path d={path} pathLength={1} className="wireTrace" aria-hidden="true" />
+      ) : null}
       {data?.change === 'removed' && (
-        <g className="cutMark" transform={`translate(${marker.x} ${marker.y})`} pointerEvents="none">
+        <g
+          className="cutMark"
+          transform={`translate(${marker.x} ${marker.y})`}
+          pointerEvents="none"
+        >
           <circle r="18" fill="#fff1f5" stroke="#b53463" strokeWidth="2" />
           <Unlink x={-11} y={-11} color="#a52650" />
         </g>
