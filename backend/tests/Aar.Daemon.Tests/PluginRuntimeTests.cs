@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.Loader;
+using Microsoft.Data.Sqlite;
 using Aar.Contracts;
 using Aar.PluginSdk;
 using System.Text.Json;
@@ -58,6 +59,74 @@ public partial class PluginTests
         finally { AppDomain.CurrentDomain.SetData(nameof(RuntimeProbe), null); }
         await Authenticate();
         Assert.Equal(["start b", "start a"], trace.Where(x => x is "start a" or "start b"));
+    }
+
+    [Theory]
+    [InlineData("/api/host/rescan")]
+    [InlineData("/api/ports/query")]
+    public async Task RuntimeRejectsStaleRoutesOnHostStorageFailure(string path)
+    {
+        await StartRuntime();
+        var a = contexts["a"];
+        File.WriteAllText(Path.Combine(root, "host.db"), "broken sqlite");
+        object body = path.EndsWith("query") ? new { target = "a/probe/read", operation = "run" } : new { };
+        Assert.Equal("storage_corrupt", (await Post(path, body, 503))["error"]!.ToString());
+        Assert.True(a.Stopping.IsCancellationRequested);
+        Assert.Empty(a.Ports.ListPeers("x"));
+        Assert.Equal(503, (await a.Ports.InvokeAsync("x", "b/probe/x", "run")).Status);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task RuntimeLosesUnverifiableRoutesUntilRecovery(bool removePeer, bool readGraph)
+    {
+        await StartRuntime();
+        var a = contexts["a"];
+        var b = contexts["b"];
+        const string peer = "b/probe/x";
+        var frames = new Frames();
+        var pending = a.Ports.InvokeAsync("x", peer, "wait", stream: frames);
+        await frames.Ready.Task.WaitAsync(Limit);
+
+        using var db = new SqliteConnection($"Data Source={Path.Combine(root, "host.db")};Pooling=false");
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT checksum FROM assembly_state";
+        var checksum = Assert.IsType<string>(cmd.ExecuteScalar());
+        cmd.CommandText = "UPDATE assembly_state SET checksum='invalid'";
+        Assert.Equal(1, cmd.ExecuteNonQuery());
+        var dir = Path.Combine(Plugins, "b");
+        var away = Path.Combine(root, "away");
+        if (removePeer) Directory.Move(dir, away);
+        if (readGraph)
+            Assert.Equal(503, (int)(await client.GetAsync(Graph)).StatusCode);
+        else
+            Assert.Contains("assembly_corrupt", (await Post("/api/host/rescan", new { })).ToString());
+
+        Assert.True(a.Stopping.IsCancellationRequested);
+        Assert.True(b.Stopping.IsCancellationRequested);
+        Assert.Empty(a.Ports.ListPeers("x"));
+        Assert.Equal(503, (await a.Ports.InvokeAsync("x", peer, "run")).Status);
+        Assert.Equal(503, (await pending.WaitAsync(Limit)).Status);
+        Assert.True(SpinWait.SpinUntil(() => trace.Contains("stop b") && trace.Contains("late rejected b"), Limit));
+        Assert.Equal(2, frames.Items.Count);
+
+        if (removePeer) Directory.Move(away, dir);
+        cmd.CommandText = "UPDATE assembly_state SET checksum=$checksum";
+        cmd.Parameters.AddWithValue("$checksum", checksum);
+        Assert.Equal(1, cmd.ExecuteNonQuery());
+        await Post("/api/host/rescan", new { });
+        if (removePeer)
+            Assert.True(Flag(Node(await Get(Graph), "b"), "pendingRestart"));
+        else
+        {
+            Assert.True(SpinWait.SpinUntil(() => contexts["a"] != a && contexts["b"] != b, Limit));
+            Assert.Equal(200, (await contexts["a"].Ports.InvokeAsync("x", peer, "run")).Status);
+        }
+        Assert.Empty(a.Ports.ListPeers("x"));
+        Assert.Equal(503, (await a.Ports.InvokeAsync("x", peer, "run")).Status);
     }
 
     [Fact]

@@ -15,7 +15,7 @@ internal sealed partial class PluginHost
             cancellation.ThrowIfCancellationRequested();
             Refresh();
             snapshot = runtime;
-            response = store.Plugins((id, state) =>
+            response = WithAssembly((id, state) =>
             {
                 var graph = new AssemblyGraph(packages, state, loaded, []);
                 if (!graph.Ports.TryGetValue(request.Target, out var target)) throw new HostError(404, "port_unbound");

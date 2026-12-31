@@ -62,7 +62,14 @@ internal sealed class Management(HostPaths paths, HostStore store, IPluginCatalo
     {
         lock (gate)
         {
-            if (rescan) Scan(new(null, store.RequireHealthy(), null));
+            if (rescan)
+            {
+                var current = store.Read();
+                // The plugin host must observe disk changes and invalidate stale routes
+                // even when the host database cannot be opened.
+                if (current.Error == null || provider is PluginHost) Scan(current);
+                if (current.Error != null) throw new HostError(503, current.Error);
+            }
             var state = store.Read();
             List<Diagnostic> diagnostics = [.. catalog.Diagnostics];
             if (!exists) diagnostics.Add(new("plugins_missing", "Plugin directory does not exist.", "rescan"));
@@ -139,7 +146,8 @@ internal sealed class Management(HostPaths paths, HostStore store, IPluginCatalo
 
     public async Task<IResult> Dispatch(bool command, PortRequest request, CancellationToken cancellation)
     {
-        if (store.RequireHealthy().SafeMode) throw new HostError(503, "safe_mode");
+        // PluginHost checks storage and safe mode inside its guarded assembly read.
+        if (dispatcher is not PluginHost && store.RequireHealthy().SafeMode) throw new HostError(503, "safe_mode");
         var result = await dispatcher.DispatchAsync(command ? Command : Query, request, cancellation);
         return Results.Json(result.Body, statusCode: result.Status);
     }
