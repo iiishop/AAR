@@ -80,8 +80,8 @@ public partial class PluginTests
     [Fact]
     public async Task CanvasSamplesExposeOnlyLiveBindings()
     {
-        Write("relay", Manifest("samples/RelayPanel"));
-        Write("notes", Manifest("samples/NoteSettings"));
+        Write("relay", Manifest("declarative/RelayPanel"));
+        Write("notes", Manifest("declarative/NoteSettings"));
         Start();
         await Authenticate();
         var g = await Get(Graph);
