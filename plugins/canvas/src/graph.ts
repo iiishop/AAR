@@ -146,6 +146,8 @@ export const reasons: Record<string, string> = {
   capacity: '容量已满，请先选择要改接的线',
   revision_conflict: '修订冲突，未应用',
   digest_changed: '摘要已变化，请重新核对',
+  stage_read_failed: '读取失败，未安装。请检查后重选',
+  stage_unconfirmed: '暂存未确认，未安装。请重选文件夹',
   invalid_stage: '暂存失效，请重新选择',
   invalid_manifest: '清单无效，请检查格式与字段',
   package_limit: '包超限，最多 16 MiB、256 项、32 层，清单限 128 KiB',

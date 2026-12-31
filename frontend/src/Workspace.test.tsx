@@ -4,7 +4,7 @@ import { render, screen, cleanup, act, fireEvent, renderHook, waitFor } from '@t
 import { directory, upload } from './folders'
 import { Installer, useImport } from './Install'
 import { type Graph, type Package } from './graph'
-import type { Host } from './useHost'
+import { useHost, type Host } from './useHost'
 import { Rejection } from './api'
 
 afterEach(cleanup)
@@ -312,3 +312,43 @@ it.each([false, true])(
     expect(call.mock.calls.at(-1)![2]).toEqual(checked)
   },
 )
+
+it('isolates a failed panel upload without replaying it or masking session loss', async () => {
+  const onClear = vi.fn()
+  const send = vi
+    .fn()
+    .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    .mockResolvedValueOnce(new Response(null, { status: 502 }))
+    .mockResolvedValueOnce(Response.json({ stageId: 'retry' }))
+    .mockResolvedValueOnce(new Response(null, { status: 401 }))
+  const fetchMock = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async (path) =>
+      path === '/api/ports/ui-stage' ? send() : Response.json({ subjectId: 'subject' }),
+    )
+  onTestFinished(() => fetchMock.mockRestore())
+  const { result } = renderHook(() =>
+    useHost({
+      session: { csrfToken: 'test', expiresAt: 'unused' },
+      onClear,
+      onSession: vi.fn(),
+    }),
+  )
+  await waitFor(() => expect(result.current.busy).toBe(false))
+  const stage = () =>
+    result.current.call('ports/ui-stage', new AbortController().signal, new FormData(), true)
+  for (const count of [1, 2]) {
+    await act(async () => {
+      await expect(stage()).rejects.toThrow('stage_unconfirmed')
+    })
+    expect(send).toHaveBeenCalledTimes(count)
+    expect(result.current.stale).toBe(false)
+    expect(result.current.busy).toBe(false)
+    expect(onClear).not.toHaveBeenCalled()
+  }
+  await act(async () => {
+    await expect(stage()).resolves.toEqual({ stageId: 'retry' })
+    await expect(stage()).rejects.toMatchObject({ status: 401 })
+  })
+  expect(onClear).toHaveBeenCalledWith('会话已失效，请重新登录。')
+})

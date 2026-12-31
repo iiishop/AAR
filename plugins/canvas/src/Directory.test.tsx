@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-library/react'
 import { Canvas } from './Canvas'
+import { Rejection } from './api'
 import { directoryRows } from './Directory'
 import { packageStatus } from './Nodes'
 import type { Graph, Package, Port } from './graph'
@@ -596,4 +597,25 @@ it('gives a local chooser fallback when the sandbox rejects enumeration', async 
   await screen.findByText('无法读取拖入的文件夹，请点「选择文件夹」')
   expect(button('选择文件夹').getAttribute('aria-disabled')).toBe('false')
   expect(review).not.toHaveBeenCalled()
+})
+
+it('keeps the search and allows selecting the same folder after an unconfirmed stage', async () => {
+  const review = vi
+    .fn()
+    .mockRejectedValueOnce(new Rejection(0, 'stage_unconfirmed'))
+    .mockResolvedValueOnce({ outcome: 'cancelled' })
+  const { container } = render(board(graph, { review }))
+  query('team')
+  const file = Object.assign(new File(['{}'], 'aar-plugin.json'), {
+    webkitRelativePath: 'Reader/aar-plugin.json',
+  })
+  const choose = () =>
+    fireEvent.change(container.querySelector('input[type=file]')!, { target: { files: [file] } })
+  choose()
+  await screen.findByText(/暂存未确认，未安装。请重选文件夹/)
+  expect(search().value).toBe('team')
+  expect(button('选择文件夹').getAttribute('aria-disabled')).toBe('false')
+  choose()
+  await waitFor(() => expect(screen.queryByText(/暂存未确认/)).toBeNull())
+  expect(review).toHaveBeenCalledTimes(2)
 })

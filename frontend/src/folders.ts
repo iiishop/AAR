@@ -27,9 +27,8 @@ export async function directory(root: FileSystemEntry | null, signal: AbortSigna
   await visit(root as FileSystemDirectoryEntry, '')
   return files
 }
-export function upload(files: Entry[]) {
-  const data = new FormData(),
-    names = new Set<string>()
+export function validateFiles(files: Entry[]) {
+  const names = new Set<string>()
   let size = 0
   for (const { path, file } of files) {
     const parts = path.split('/')
@@ -43,9 +42,14 @@ export function upload(files: Entry[]) {
     if (parts.length > 1 && file.name === 'aar-plugin.json') throw Error('一次请选择一个插件包')
     if (path === 'aar-plugin.json' && file.size > 131072) throw Error('清单超过 128 KiB')
     if ((size += file.size) > 16777216) throw Error('包超过 16 MiB')
-    data.append('files', file, path)
   }
   if (!names.has('aar-plugin.json')) throw Error('请选择根目录含 aar-plugin.json 的完整文件夹')
   if (files.length > 256) throw Error('文件和目录项超过 256 项')
+}
+
+export function upload(files: Entry[]) {
+  validateFiles(files)
+  const data = new FormData()
+  for (const { file, path } of files) data.append('files', file, path)
   return data
 }

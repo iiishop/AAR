@@ -251,6 +251,14 @@ export function useHost({ session, onClear, onSession }: Access) {
         (error instanceof Rejection && error.message === 'ui_launch_invalid')
       )
         throw error
+      // Staging alone cannot install or grant access. A failed transfer does
+      // not prove the session is offline. Let the panel offer a manual retry.
+      if (
+        !signal.aborted &&
+        path === 'ports/ui-stage' &&
+        (!(error instanceof Rejection) || error.status >= 500)
+      )
+        throw new Rejection(0, 'stage_unconfirmed')
       // Settings verifies the session and graph itself before a bounded rebase.
       const rebase =
         (path === 'ports/command' || path === 'ports/ui-call') &&

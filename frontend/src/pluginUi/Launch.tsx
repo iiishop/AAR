@@ -1,5 +1,5 @@
 import { flushSync } from 'react-dom'
-import { upload } from '../folders'
+import { validateFiles } from '../folders'
 import type { Upload } from '../graph'
 import type { PluginsCall, ReviewResult, StageFile } from './contract'
 import { useRef, useEffect, useState, type ReactNode } from 'react'
@@ -99,6 +99,24 @@ export function PluginLaunch({
   )
 }
 
+// Disk-backed Files cloned from a sandbox can be readable but fail when
+// Chromium streams them as multipart. Validate the 16 MiB package before copying.
+async function panelUpload(files: StageFile[], signal: AbortSignal) {
+  validateFiles(files)
+  const data = new FormData()
+  for (const { path, file } of files) {
+    signal.throwIfAborted()
+    try {
+      const bytes = await file.arrayBuffer()
+      if (bytes.byteLength !== file.size) throw new Error()
+      data.append('files', new Blob([bytes], { type: file.type }), path)
+    } catch {
+      throw new Rejection(0, 'stage_read_failed')
+    }
+  }
+  return data
+}
+
 function Session({
   host,
   target,
@@ -142,7 +160,9 @@ function Session({
         )
         if (!item) throw new Error()
       } else {
-        item = await host.call<Upload>('ports/ui-stage', signal, upload(source), true, false, {
+        const data = await panelUpload(source, signal)
+        signal.throwIfAborted()
+        item = await host.call<Upload>('ports/ui-stage', signal, data, true, false, {
           'X-Aar-Ui-Launch': launchToken,
           ...(targetPort && { 'X-Aar-Ui-Port': targetPort }),
         })
