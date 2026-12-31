@@ -104,6 +104,23 @@ internal sealed partial class PluginHost
         }
     }
 
+    // A launch may use only live console bindings owned by its package.
+    // A null contract is reserved for opening the host's review dialog.
+    static void RequireHostRoute(UiLaunch launch, AssemblyGraph graph, string? contract, string? targetPort)
+    {
+        foreach (var binding in graph.Routes)
+        {
+            var source = graph.Ports[binding.From];
+            var target = graph.Ports[binding.To];
+            if (source.Plugin != AssemblyGraph.ConsoleId || target.Plugin != launch.Plugin || !target.Allowed ||
+                contract != null && source.Port.Contract != contract ||
+                targetPort != null && targetPort != target.Key) continue;
+            var permission = PortAccess.HostPermission(source.Port.Contract);
+            if (permission != null && target.Port.Permission == permission) return;
+        }
+        throw new HostError(403, "permission");
+    }
+
     T WithUi<T>(string token, AdminSessions.Session? owner,
         Func<UiLaunch, AssemblyGraph, AssemblyState, T> run) where T : class
     {

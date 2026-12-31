@@ -17,7 +17,7 @@ import {
 } from './graph'
 import type { Host } from './useHost'
 export type Plan = { title: string; actions: Action[]; base: Graph }
-export function pages(graph: Graph, host: Host) {
+function pages(graph: Graph, host: Host) {
   const result = new Map<string, string>()
   for (const { from, to } of graph.bindings) {
     if (owner(to) !== graph.console.pluginId || !live(graph, from)) continue
@@ -40,7 +40,7 @@ function packageName(graph: Graph, key: string) {
   if (id === graph.console.pluginId) return '管理台'
   return graph.packages.find((p) => p.manifest.pluginId === id)?.manifest.name ?? '缺失的插件'
 }
-export function Route({
+function Route({
   graph,
   link,
   removed,
@@ -111,7 +111,15 @@ function Connections({
     </Info>
   )
 }
-function Paths({ graph, links, removed = false }: { graph: Graph; links: Link[]; removed?: boolean }) {
+function Paths({
+  graph,
+  links,
+  removed = false,
+}: {
+  graph: Graph
+  links: Link[]
+  removed?: boolean
+}) {
   const ports = endpoints(graph)
   return links.map((l) => {
     const port = ports.get(owner(l.from) === graph.console.pluginId ? l.to : l.from)
@@ -128,13 +136,11 @@ function Impact({
   before,
   after,
   host,
-  compact,
   installing,
 }: {
   before: Graph
   after: Graph
   host: Host
-  compact?: boolean
   installing?: string
 }) {
   const old = pages(before, host),
@@ -143,7 +149,9 @@ function Impact({
   const created = [...next].filter(([k]) => !old.has(k))
   const newGaps = after.gaps.filter(
     (x) =>
-      !before.gaps.some((y) => y.port === x.port && y.missing === x.missing && y.reason === x.reason),
+      !before.gaps.some(
+        (y) => y.port === x.port && y.missing === x.missing && y.reason === x.reason,
+      ),
   )
   const resolved = before.gaps.filter((x) => !after.gaps.some((y) => y.port === x.port))
   const a = new Set(before.bindings.map(linkId)),
@@ -164,8 +172,8 @@ function Impact({
   return (
     <div className="stack">
       {host.view?.ports?.contributions.some(
-        (c) => c.renderer === 'plugin-canvas' && !next.has(c.id),
-      ) && <aside>画布将关闭，可从「宿主恢复」重新启用。</aside>}
+        (c) => c.contract === 'Manager.UI.Panel' && !next.has(c.id),
+      ) && <aside>面板将关闭，可从「宿主恢复」重新启用。</aside>}
       {removed.map(([k, v]) => (
         <div key={k} className="impact loss">
           <FileMinus2 /> 移除「{v}」并清除相关草稿
@@ -209,43 +217,29 @@ function Impact({
             {p.pendingRestart ? '重启宿主并重新登录后生效' : p.fault || '未生效，请核对授权和连接'}
           </aside>
         ))}
-      {compact && (lost.length || added.length) ? (
-        <Info title="查看端口路径">
-          <Paths graph={before} links={lost} removed />
-          <Paths graph={after} links={added} />
-        </Info>
-      ) : (
-        routes
-      )}
+      {routes}
     </div>
   )
 }
 export function Preview({
   plan,
   host,
-  cancel,
   done,
   blocked = false,
   onRebase,
   footerTarget,
-  compact,
-  onImpact,
 }: {
   plan: Plan
   host: Host
-  cancel: () => void
   done: (added?: string, graph?: Graph) => void
-  compact?: boolean
-  onImpact?: (graph?: Graph) => void
   blocked?: boolean
-  footerTarget?: HTMLElement | null
-  onRebase?: (graph: Graph) => void
+  footerTarget: HTMLElement | null
+  onRebase: (graph: Graph) => void
 }) {
   const { actions, title } = plan
   const current = host.view!.graph!
   const [retry, setRetry] = useState(0)
-  const [fallback, setFallback] = useState<Graph>()
-  const base = fallback ?? plan.base
+  const base = plan.base
   const [result, setResult] = useState<{
     graph: Graph
     body: ReturnType<typeof edit> & { actions: Action[] }
@@ -260,7 +254,10 @@ export function Preview({
   function reject(e: unknown) {
     if (e instanceof Rejection && e.status < 500)
       setError(reason(e.message) + ' ' + (e.cycle?.join(' → ') ?? '') + ' · 未应用')
-    else setError(lock.current ? '结果待核对，请刷新后检查装配和磁盘目录' : '预检失败，请检查连接后重试')
+    else
+      setError(
+        lock.current ? '结果待核对，请刷新后检查装配和磁盘目录' : '预检失败，请检查连接后重试',
+      )
     setResult(undefined)
   }
   useEffect(() => {
@@ -290,11 +287,6 @@ export function Preview({
     )
     return () => c.abort()
   }, [base, invalid, retry])
-  useEffect(() => {
-    if (!onImpact || !result || invalid) return
-    onImpact(result.graph)
-    return () => onImpact(undefined)
-  }, [result, invalid, onImpact])
   async function commit() {
     if (lock.current || invalid || !result || host.busy) return
     lock.current = true
@@ -329,8 +321,7 @@ export function Preview({
         <button
           disabled={host.stale || saving || blocked}
           onClick={() => {
-            if (onRebase) onRebase(current)
-            else setFallback(current)
+            onRebase(current)
             setRetry((x) => x + 1)
           }}
         >
@@ -350,39 +341,6 @@ export function Preview({
   return (
     <>
       <div className="preview stack" role="status">
-        {actions.map((a, i) =>
-          a.from && a.to
-            ? (!result ||
-                invalid ||
-                (a.kind === 'disconnect' &&
-                  !base.bindings.some((l) => l.from === a.from && l.to === a.to))) && (
-                <Route
-                  key={i}
-                  graph={base}
-                  link={{ from: a.from, to: a.to }}
-                  removed={a.kind === 'disconnect'}
-                />
-              )
-            : !a.digest &&
-              !footerTarget && (
-                <b key={i} className="actions">
-                  <Puzzle />
-                  {base.absent.some((record) => record.pluginId === a.pluginId) ? (
-                    <>
-                      文件缺失
-                      <code><bdi>{a.pluginId}</bdi></code>
-                    </>
-                  ) : (
-                    packageName(base, a.pluginId!)
-                  )}{' '}
-                  {a.part}
-                </b>
-              ),
-        )}
-        {actions.some((a) => a.kind === 'revoke') && <aside>停用并撤回全部授权 · 保留私有数据</aside>}
-        {actions.some((a) => a.kind === 'uninstall') && (
-          <aside>移除安装和信任，保留磁盘文件与私有数据。</aside>
-        )}
         {changed && (
           <aside>
             装配修订冲突，原计划 r{base.revision} · 宿主当前 r{current.revision}
@@ -408,7 +366,6 @@ export function Preview({
         {!invalid && !error && !result && '正在预检…'}
         {result && !changed && !invalid && (
           <Impact
-            compact={compact}
             before={base}
             after={result.graph}
             host={host}
@@ -416,16 +373,7 @@ export function Preview({
           />
         )}
       </div>
-      {footerTarget === undefined ? (
-        <footer className="actions">
-          <button disabled={saving} onClick={cancel}>
-            取消
-          </button>
-          {submit}
-        </footer>
-      ) : (
-        footerTarget && createPortal(submit, footerTarget)
-      )}
+      {footerTarget && createPortal(submit, footerTarget)}
     </>
   )
 }

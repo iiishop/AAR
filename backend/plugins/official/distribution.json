@@ -3,9 +3,12 @@
   "preinstalled": [
     {
       "pluginId": "official.manager.canvas",
-      "digest": "23EE5790B793F54BD91E06FF39D834A91CA89894685F0B58259E32484FB92C92",
+      "digest": "A403A717A249CE45352A1A1333D02007C9366F0991E26CF940A4E15EE666A018",
       "grants": [
-        "use"
+        "use",
+        "ui.execute",
+        "host.plugins.read",
+        "host.plugins.manage"
       ]
     },
     {

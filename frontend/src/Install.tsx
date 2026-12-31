@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from 'react'
 import {
   FolderOpen,
   FolderInput,
-  UploadCloud,
   ShieldQuestion,
   Puzzle,
   RotateCcw,
@@ -114,10 +113,6 @@ export function ImportButtons({ state, host }: { state: Importer; host: Host }) 
         </div>
       )}
       <div className="foot">
-        <div className="label">
-          <UploadCloud />
-          拖入插件文件夹
-        </div>
         <div className="actions">
           <input
             type="file"
@@ -177,10 +172,12 @@ export function Installer({
   host,
   done,
   locate,
+  cancelled,
 }: {
   state: Importer
   host: Host
   done: (added?: string) => void
+  cancelled?: () => void
   locate: (id: string) => void
 }) {
   const [actions, setActions] = useState<HTMLDivElement | null>(null)
@@ -238,6 +235,7 @@ export function Installer({
     state.setManual(false)
     state.setItem(undefined)
     if (id) locate(id)
+    else cancelled?.()
   }
   useEffect(() => {
     const el = dialog.current!
@@ -248,15 +246,14 @@ export function Installer({
       if (opener instanceof HTMLElement)
         requestAnimationFrame(() => {
           if (
-            state.chooser.current?.isConnected &&
+            (opener.isConnected || state.chooser.current?.isConnected) &&
             !el.open &&
             !document.querySelector('dialog[open]')
           ) {
             const dest =
               opener.isConnected && opener !== document.body && !opener.closest('[hidden]')
                 ? opener
-                : (document.querySelector<HTMLElement>('.leaf[aria-current=true]') ??
-                  state.chooser.current)
+                : state.chooser.current
             if (document.activeElement === document.body || document.activeElement === opener)
               dest?.focus({ preventScroll: true })
           }
@@ -493,7 +490,6 @@ export function Installer({
                     blocked={blocked}
                     host={host}
                     plan={plan}
-                    cancel={() => close()}
                     done={(added) => {
                       state.setItem(undefined)
                       done(added)

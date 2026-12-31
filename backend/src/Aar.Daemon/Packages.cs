@@ -165,8 +165,8 @@ internal sealed class Packages
                     && p.Direction is "input" or "output" && p.Interaction is "event" or "query" or "command" or "ui-contribution"
                     && p.Min >= 0 && (p.Max == null || p.Max >= p.Min && p.Max > 0)
                     && !string.IsNullOrWhiteSpace(p.Version));
-                if (p.Direction == "input" && p.Contract == "Host.Status.Query") Require(p.Permission == "host.status.read");
-                if (p.Direction == "input" && p.Contract == "Host.Status.Command") Require(p.Permission == "host.status.manage");
+                if (p.Direction == "input" && PortAccess.HostPermission(p.Contract) is { } required)
+                    Require(p.Permission == required);
                 if (p.Direction == "input") SemVersionRange.ParseNpm(p.Version);
                 else SemVersion.Parse(p.Version, SemVersionStyles.Strict);
                 if (p.Contract == "Manager.UI.SettingsPage" && p.Direction == "output") Require(p.Page != null);
@@ -176,7 +176,8 @@ internal sealed class Packages
                         !text.Any(char.IsControl) && text.IndexOfAny(['<', '>', ':', '\\']) < 0 && !text.Contains("//");
                     Require(p.Contract == "Manager.UI.Panel" && p.Direction == "output" && p.Interaction == "ui-contribution"
                         && panel.Order is null or >= -1000 and <= 1000
-                        && (panel.Ui == null ? panel.Renderer is "declarative" or "plugin-canvas"
+                        && panel.Layout is null or "page" or "workspace"
+                        && (panel.Ui == null ? panel.Renderer == "declarative"
                             : panel.Renderer == "plugin-ui")
                         && Plain(panel.Title, 96) && (panel.Description == null || Plain(panel.Description, 512))
                         && (panel.Sections == null || panel.Sections.Length <= 16 &&

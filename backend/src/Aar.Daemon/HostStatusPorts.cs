@@ -7,24 +7,15 @@ internal sealed partial class PluginHost
 {
     // Management holds its gate across authorization and execution. Keep graph edits
     // excluded too, but close the Plugins transaction before opening a host release.
-    internal object StatusGate => gate;
+    internal object UiGate => gate;
 
     internal record StatusView(Catalog Catalog, Gap[] Gaps, object[] Conflicts);
 
     internal StatusView AuthorizeStatus(UiCallRequest body, HttpContext context)
     {
-        var permission = body.Contract == "Host.Status.Query" ? "host.status.read" : "host.status.manage";
         return WithUi(body.LaunchToken, AdminSessions.Current(context), (launch, graph, state) =>
         {
-            bool Bound(Binding binding)
-            {
-                var source = graph.Ports[binding.From];
-                var target = graph.Ports[binding.To];
-                return source.Plugin == AssemblyGraph.ConsoleId && source.Port.Contract == body.Contract &&
-                    target.Plugin == launch.Plugin && target.Allowed && target.Port.Permission == permission &&
-                    (body.TargetPort == null || body.TargetPort == target.Key);
-            }
-            if (!graph.Routes.Any(Bound)) throw new HostError(403, "permission");
+            RequireHostRoute(launch, graph, body.Contract, body.TargetPort);
             return new StatusView(BuildCatalog(graph, state), graph.Gaps.ToArray(),
                 packages.Found.Where(packages.Conflict).Select(p => new { pluginId = p.Id, p.RelativePath }).ToArray());
         });
@@ -56,10 +47,12 @@ internal sealed partial class Management
 
     public async Task<IResult> CallUi(UiCallRequest body, HttpContext context, PluginHost plugins)
     {
+        if (body.Contract is "Host.Plugins.Query" or "Host.Plugins.Command")
+            return CallPlugins(body, context, plugins);
         if (body.Contract is not ("Host.Status.Query" or "Host.Status.Command"))
             return await plugins.CallUi(body, context);
         lock (gate)
-        lock (plugins.StatusGate)
+        lock (plugins.UiGate)
         {
             var (current, gaps, conflicts) = plugins.AuthorizeStatus(body, context);
             catalog = current;

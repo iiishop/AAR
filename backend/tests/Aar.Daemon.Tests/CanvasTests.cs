@@ -11,7 +11,24 @@ public partial class PluginTests
     const string CanvasId = "official.manager.canvas";
     async Task<JsonArray> Menu() => (await Get("/api/ports/console"))["contributions"]!.AsArray();
     static string Manifest(string path) => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, path, "aar-plugin.json"));
-    void Preload() => Write("official/manager/canvas", Manifest("plugins/official/manager/canvas"));
+    const string CanvasPath = "official/manager/canvas";
+    void Preload()
+    {
+        var source = Path.Combine(AppContext.BaseDirectory, "plugins", CanvasPath);
+        foreach (var file in Directory.GetFiles(source, "*", SearchOption.AllDirectories))
+        {
+            var dest = Path.Combine(Plugins, CanvasPath, Path.GetRelativePath(source, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            File.Copy(file, dest);
+        }
+    }
+
+    static JsonNode PlainPanel()
+    {
+        var port = JsonNode.Parse(Manifest("plugins/" + CanvasPath))!["parts"]![0]!["ports"]![0]!;
+        port["panel"] = new JsonObject { ["title"] = "插件画布", ["renderer"] = "declarative" };
+        return port;
+    }
 
     [Fact]
     public async Task CanvasDefaultsOnlyTrustExactBundledPackages()
@@ -24,7 +41,7 @@ public partial class PluginTests
         var menu = await Menu();
         Assert.Equal(2, menu.Count);
         Assert.Contains(menu, c => c!["renderer"]!.ToString() == "plugin-ui");
-        Assert.Contains(menu, c => c!["renderer"]!.ToString() == "plugin-canvas");
+        Assert.Equal("workspace", menu.Single(c => c!["pluginId"]!.ToString() == CanvasId)!["panel"]!["layout"]!.ToString());
         Assert.False(Flag(Node(await Get(Graph), "third"), "trusted"));
         await Post(Commit, Edit(await Get(Graph), new { kind = "uninstall", pluginId = CanvasId }));
         Start();
@@ -37,11 +54,12 @@ public partial class PluginTests
     [Fact]
     public async Task CanvasTamperingAndLateCopyCannotBootstrap()
     {
-        Write("canvas", Manifest("plugins/official/manager/canvas") + " ");
+        Preload();
+        Write(CanvasPath, Manifest("plugins/" + CanvasPath) + " ");
         Start();
         await Authenticate();
         Assert.False(Flag(Node(await Get(Graph), CanvasId), "trusted"));
-        Write("canvas", Manifest("plugins/official/manager/canvas"));
+        Write(CanvasPath, Manifest("plugins/" + CanvasPath));
         Start();
         await Authenticate();
         Assert.Empty(await Menu());
@@ -156,20 +174,31 @@ public partial class PluginTests
     {
         Start();
         await Authenticate();
-        var source = Manifest("plugins/official/manager/canvas");
-        foreach (var bad in new[] { "host-status", "other", "PLUGIN-CANVAS", "https://example.invalid", "<script>" })
-            await Stage("aar-plugin.json", source.Replace("plugin-canvas", bad), 400);
+        var port = PlainPanel();
+        port["panel"]!["layout"] = "page";
+        var source = Package("example", [port]);
+        await Stage("aar-plugin.json", source);
+        await Stage("aar-plugin.json", source.Replace("page", "fullscreen"), 400);
         await Stage("aar-plugin.json", source.Replace("output", "input"), 400);
         await Stage("aar-plugin.json", source.Replace("Manager.UI.Panel", "Other"), 400);
-        await Stage("aar-plugin.json", source.Replace("插件画布", new string('x', 97)), 400);
-        await Stage("aar-plugin.json", source.Replace("插件画布", "javascript:alert(1)"), 400);
+        foreach (var bad in new[] { "plugin-canvas", "host-status", "other", "PLUGIN-CANVAS", "https://example.invalid", "<script>" })
+        {
+            port["panel"]!["renderer"] = bad;
+            await Stage("aar-plugin.json", Package("example", [port]), 400);
+        }
+        port["panel"]!["renderer"] = "declarative";
+        foreach (var title in new[] { new string('x', 97), "javascript:alert(1)" })
+        {
+            port["panel"]!["title"] = title;
+            await Stage("aar-plugin.json", Package("example", [port]), 400);
+        }
     }
 
     [Fact]
     public async Task CanvasRecoveryRollsBackHostAndGraphOnStartupCycle()
     {
         CopyStatus();
-        var panel = JsonNode.Parse(Manifest("plugins/official/manager/canvas"))!["parts"]![0]!["ports"]![0]!;
+        var panel = PlainPanel();
         Write("a", Package("a", [panel, Port("out", "output", "X", true, 0), Port("in", "input", "Y", false, 0)]));
         Write("b", Package("b", [Port("out", "output", "Y", true, 0), Port("in", "input", "X", false, 0)]));
         Start();

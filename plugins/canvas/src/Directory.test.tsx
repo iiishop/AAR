@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, onTestFinished, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-library/react'
 import { Canvas } from './Canvas'
+import { Rejection } from './api'
 import { directoryRows } from './Directory'
 import { packageStatus } from './Nodes'
-import type { Graph, Package } from './graph'
+import type { Graph, Package, Port } from './graph'
 import type { LayoutState } from './Layout'
 import type { Host } from './useHost'
 
@@ -39,6 +40,7 @@ const pkg = (id: string, path: string, extra: Partial<Package> = {}) =>
     trusted: true,
     enabled: false,
     grants: [],
+    parts: [],
     ...extra,
   }) as Package
 const graph: Graph = {
@@ -55,14 +57,22 @@ const graph: Graph = {
   diagnostics: [{ code: 'invalid_manifest', message: 'bad/path' }],
 }
 const call = vi.fn().mockResolvedValue(graph)
-function board(g = graph, flags: Partial<Host> = {}) {
+function board(g = graph, flags: Partial<Host> = {}, setImpacted = vi.fn()) {
   return (
     <Canvas
       title="插件画布"
-      host={{ call, view: { graph: g }, run: vi.fn(), ...flags } as Host}
+      host={
+        {
+          call,
+          writable: true,
+          view: { graph: g, contributions: [], panelOverrides: {} },
+          run: vi.fn(),
+          ...flags,
+        } as Host
+      }
       g={g}
       open={vi.fn()}
-      setImpacted={vi.fn()}
+      setImpacted={setImpacted}
       layout={{ reset: 0 } as LayoutState}
     />
   )
@@ -144,6 +154,78 @@ it('moves the tab stop independently of selection and restores hidden scroll and
   expect(search().value).toBe('team')
   expect(last.getAttribute('aria-current')).toBe('true')
 })
+it.each([
+  ['one', '停用插件', 'disable'],
+  ['two', '启用插件', 'enable'],
+  ['one', '撤回授权', 'revoke'],
+  ['one', '卸载插件', 'uninstall'],
+  ['one', '停用部件', 'disable', 'extra'],
+  ['two', '启用部件', 'enable', 'extra'],
+])(
+  'sends JSON-safe actions for %s %s through preview and commit',
+  async (pluginId, title, kind, part?: string) => {
+    const g = structuredClone(graph)
+    const item = g.packages.find((x) => x.manifest.pluginId === pluginId)!
+    item.parts = [{ id: 'extra', enabled: item.enabled, effective: item.enabled, fault: null }]
+    item.manifest.parts = [{ id: 'extra', optional: true, ports: [] }]
+    render(board(g, { run: vi.fn().mockResolvedValue({ graph: g, contributions: [] }) }))
+    fireEvent.click(button(new RegExp('记录 · ' + pluginId)))
+    fireEvent.click(button('查看详情'))
+    fireEvent.click(button(title))
+    await waitFor(() => expect((button(title) as HTMLButtonElement).disabled).toBe(false))
+    const actions = [part ? { kind, pluginId, part } : { kind, pluginId }]
+    expect(call.mock.calls[0][0]).toBe('preflight')
+    expect(call.mock.calls[0][2].actions).toStrictEqual(actions)
+    fireEvent.click(button(title))
+    await waitFor(() => expect(call.mock.calls[1]?.[0]).toBe('commit'))
+    expect(call.mock.calls[1][2]).toStrictEqual(call.mock.calls[0][2])
+  },
+)
+
+it.each([false, true])(
+  'distinguishes all parts disabled from an inactive enabled part (%s)',
+  async (enabled) => {
+    const g = structuredClone(graph)
+    const item = g.packages[1]
+    item.effective = true
+    item.parts = [{ id: 'extra', enabled: true, effective: true, fault: null }]
+    item.manifest.parts = [{ id: 'extra', optional: true, ports: [] }]
+    const predicted = structuredClone(g)
+    predicted.packages[1].effective = false
+    predicted.packages[1].parts[0].effective = false
+    predicted.packages[1].parts[0].enabled = enabled
+    call.mockResolvedValueOnce(predicted)
+    render(board(g))
+    fireEvent.click(button(/记录 · one/))
+    fireEvent.click(button('查看详情'))
+    fireEvent.click(button('停用部件'))
+    await waitFor(() => expect((button('停用部件') as HTMLButtonElement).disabled).toBe(false))
+    expect(!!screen.queryByText(/未生效，请核对授权和连接/)).toBe(enabled)
+  },
+)
+
+it('marks navigation removed by whole-package preflight until cancellation', async () => {
+  const g = structuredClone(graph)
+  const item = g.packages[1]
+  const port = {
+    id: 'edit',
+    contract: 'Manager.UI.SettingsPage',
+    direction: 'output',
+    page: { title: '内容' },
+  } as Port
+  item.parts = [{ id: 'main', enabled: true, effective: true, fault: null }]
+  item.manifest.parts = [{ id: 'main', optional: false, ports: [port] }]
+  g.bindings = [{ from: 'one/main/edit', to: 'host.console/main/settings' }]
+  const mark = vi.fn()
+  render(board(g, {}, mark))
+  fireEvent.click(button(/记录 · one/))
+  fireEvent.click(button('查看详情'))
+  fireEvent.click(button('停用插件'))
+  await waitFor(() => expect(mark).toHaveBeenLastCalledWith(['one/main/edit']))
+  fireEvent.click(button('取消'))
+  await waitFor(() => expect(mark).toHaveBeenLastCalledWith([]))
+})
+
 it('keeps a removed package selected only while its installation remains and previews actual uninstall', async () => {
   const { rerender } = render(board())
   fireEvent.click(button(/记录 · one/))
@@ -162,7 +244,7 @@ it('keeps a removed package selected only while its installation remains and pre
   remove.focus()
   fireEvent.click(remove)
   await waitFor(() =>
-    expect(call.mock.calls[0]?.[2].actions).toEqual([{ kind: 'uninstall', pluginId: 'one' }]),
+    expect(call.mock.calls[0]?.[2].actions).toStrictEqual([{ kind: 'uninstall', pluginId: 'one' }]),
   )
   fireEvent.click(button('取消'))
   expect(document.activeElement).toBe(button('卸载插件'))
@@ -330,23 +412,8 @@ it('reveals a focused row only when new drop feedback clips it', () => {
 })
 
 it('reveals the matching original after staged conflict cleanup without clearing search', async () => {
-  const dialog = HTMLDialogElement.prototype
-  const { showModal, close } = dialog
-  onTestFinished(() => void Object.assign(dialog, { showModal, close }))
-  dialog.showModal = function () {
-    this.open = true
-  }
-  dialog.close = function () {
-    this.open = false
-  }
-  const staged = {
-    stageId: 'duplicate',
-    targetPath: 'plugins/a',
-    manifest: { ...graph.packages[1].manifest, permissions: [] },
-    conflict: true,
-  }
-  call.mockResolvedValueOnce(staged).mockResolvedValueOnce({})
-  const { container } = render(board())
+  const review = vi.fn().mockResolvedValue({ outcome: 'locate', pluginId: 'one' })
+  const { container } = render(board(graph, { review }))
   query('team')
   const original = button(/记录 · one/),
     reveal = vi.fn()
@@ -356,9 +423,8 @@ it('reveals the matching original after staged conflict cleanup without clearing
     webkitRelativePath: 'a/aar-plugin.json',
   })
   fireEvent.change(container.querySelector('input[type=file]')!, { target: { files: [file] } })
-  fireEvent.click(await screen.findByText('定位原包'))
   await waitFor(() => expect(reveal).toHaveBeenCalledWith({ block: 'nearest' }))
-  expect(call.mock.calls.map((c) => c[0])).toEqual(['plugins/stage', 'plugins/stage/duplicate'])
+  expect(review).toHaveBeenCalledWith([{ path: 'aar-plugin.json', file }])
   expect(search().value).toBe('team')
   expect(document.activeElement).toBe(original)
   expect(original.getAttribute('aria-current')).toBe('true')
@@ -486,4 +552,70 @@ it('adjusts a previously visible row only when the restored viewport clips it', 
   fireEvent.click(button('返回目录'))
   expect(document.activeElement).toBe(last)
   expect(reveal).toHaveBeenCalledWith({ block: 'nearest' })
+})
+
+it('routes a native folder drop through the chooser checks and discards a cancelled read', async () => {
+  const review = vi.fn().mockResolvedValue({ outcome: 'cancelled' })
+  const { container } = render(board(graph, { review }))
+  const work = container.querySelector('.work')!
+  const dataTransfer = {
+    types: ['Files'],
+    items: [{ kind: 'file', webkitGetAsEntry: () => ({ isDirectory: true }) }],
+  }
+  function drop() {
+    fireEvent.dragEnter(work, { dataTransfer })
+    const input = container.querySelector<HTMLInputElement>('.folderDrop')!
+    Object.defineProperty(input, 'webkitdirectory', { value: true, configurable: true })
+    expect(fireEvent.drop(input, { dataTransfer })).toBe(true)
+    return input
+  }
+  const first = drop()
+  fireEvent.click(button('取消读取'))
+  const next = drop()
+  const file = Object.assign(new File(['{}'], 'aar-plugin.json'), {
+    webkitRelativePath: 'same/aar-plugin.json',
+  })
+  fireEvent.change(first, { target: { files: [file] } })
+  expect(review).not.toHaveBeenCalled()
+  fireEvent.change(next, { target: { files: [file] } })
+  await waitFor(() => expect(review).toHaveBeenCalledTimes(1))
+  expect(review).toHaveBeenCalledWith([{ path: 'aar-plugin.json', file }])
+})
+it('gives a local chooser fallback when the sandbox rejects enumeration', async () => {
+  const review = vi.fn()
+  const { container } = render(board(graph, { review }))
+  const dir = {
+    isDirectory: true,
+    createReader: () => ({
+      readEntries: (_: unknown, fail: (e: DOMException) => void) =>
+        fail(new DOMException('A URI supplied to the API was malformed')),
+    }),
+  }
+  fireEvent.drop(container.querySelector('.work')!, {
+    dataTransfer: { types: ['Files'], items: [{ kind: 'file', webkitGetAsEntry: () => dir }] },
+  })
+  await screen.findByText('无法读取拖入的文件夹，请点「选择文件夹」')
+  expect(button('选择文件夹').getAttribute('aria-disabled')).toBe('false')
+  expect(review).not.toHaveBeenCalled()
+})
+
+it('keeps the search and allows selecting the same folder after an unconfirmed stage', async () => {
+  const review = vi
+    .fn()
+    .mockRejectedValueOnce(new Rejection(0, 'stage_unconfirmed'))
+    .mockResolvedValueOnce({ outcome: 'cancelled' })
+  const { container } = render(board(graph, { review }))
+  query('team')
+  const file = Object.assign(new File(['{}'], 'aar-plugin.json'), {
+    webkitRelativePath: 'Reader/aar-plugin.json',
+  })
+  const choose = () =>
+    fireEvent.change(container.querySelector('input[type=file]')!, { target: { files: [file] } })
+  choose()
+  await screen.findByText(/暂存未确认，未安装。请重选文件夹/)
+  expect(search().value).toBe('team')
+  expect(button('选择文件夹').getAttribute('aria-disabled')).toBe('false')
+  choose()
+  await waitFor(() => expect(screen.queryByText(/暂存未确认/)).toBeNull())
+  expect(review).toHaveBeenCalledTimes(2)
 })

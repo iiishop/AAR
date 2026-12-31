@@ -80,6 +80,11 @@ export function App() {
   return <Access health={connection} />
 }
 
+// Read only the dirty marker before unmounting the old session, never its draft.
+function draftLoss() {
+  return document.querySelector('[data-dirty=true]') ? '未保存的更改已丢失。' : ''
+}
+
 function Access({ health }: { health: Health }) {
   const [session, setSession] = useState<Session>()
   const [message, setMessage] = useState('')
@@ -89,7 +94,7 @@ function Access({ health }: { health: Health }) {
   function clear(reason: string) {
     controller.current.abort()
     setSession(undefined)
-    setMessage(reason)
+    setMessage(reason + draftLoss())
     setBusy(false)
   }
 
@@ -145,7 +150,20 @@ function Access({ health }: { health: Health }) {
         key={session.expiresAt + session.csrfToken}
         session={session}
         onClear={clear}
-        onSession={setSession}
+        onSession={(next) => {
+          if (next.csrfToken === session.csrfToken && next.expiresAt === session.expiresAt) return
+          const notice = draftLoss()
+          setMessage(notice ? '会话已变更。' + notice : '')
+          setSession(next)
+        }}
+        sessionNotice={
+          message && (
+            <div className="actions global" role="alert">
+              {message}
+              <button onClick={() => setMessage('')}>关闭</button>
+            </div>
+          )
+        }
       />
     )
   return (

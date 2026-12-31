@@ -1,5 +1,8 @@
 import { flushSync } from 'react-dom'
-import { useEffect, useState, type ReactNode } from 'react'
+import { validateFiles } from '../folders'
+import type { Upload } from '../graph'
+import type { PluginsCall, ReviewResult, StageFile } from './contract'
+import { useRef, useEffect, useState, type ReactNode } from 'react'
 import { Installer, useImport } from '../Install'
 import { Rejection } from '../api'
 import type { Contribution, Graph } from '../graph'
@@ -20,6 +23,7 @@ type Ticket = Pick<AarPluginUiContext, 'target' | 'kind'> & {
   entryUrl: string
 }
 type CallArgs =
+  | [contract: PluginsCall['contract'], params: PluginsCall, signal: AbortSignal]
   | [
       contract: 'Host.Status.Query',
       params: Extract<StatusCall, { operation: 'snapshot' }>,
@@ -38,6 +42,11 @@ export type Launch = {
   ticket: Ticket
   call: <T>(...args: CallArgs) => Promise<T>
   fail: () => void
+  review: (
+    signal: AbortSignal,
+    source: string | StageFile[],
+    targetPort?: string,
+  ) => Promise<ReviewResult>
   navigate: (method: string, id?: string) => void
 }
 
@@ -72,7 +81,11 @@ export function PluginLaunch({
   const scope = launchScope(host.view?.graph, item.pluginId, item.id)
   if (host.stale) return null
   if (!scope || host.view?.status.config?.safeMode)
-    return <aside role="alert">插件界面未获授权，请核对连接与权限。</aside>
+    return (
+      <aside role="alert">
+        插件界面未获授权，请核对连接与权限。<a href="#recovery">宿主恢复</a>
+      </aside>
+    )
   return (
     <Session
       key={scope.key}
@@ -86,6 +99,24 @@ export function PluginLaunch({
   )
 }
 
+// Disk-backed Files cloned from a sandbox can be readable but fail when
+// Chromium streams them as multipart. Validate the 16 MiB package before copying.
+async function panelUpload(files: StageFile[], signal: AbortSignal) {
+  validateFiles(files)
+  const data = new FormData()
+  for (const { path, file } of files) {
+    signal.throwIfAborted()
+    try {
+      const bytes = await file.arrayBuffer()
+      if (bytes.byteLength !== file.size) throw new Error()
+      data.append('files', new Blob([bytes], { type: file.type }), path)
+    } catch {
+      throw new Rejection(0, 'stage_read_failed')
+    }
+  }
+  return data
+}
+
 function Session({
   host,
   target,
@@ -97,6 +128,58 @@ function Session({
   children: (launch: Launch) => ReactNode
 }) {
   const review = useImport(host)
+  const reviewing = useRef(false)
+  const resolveReview = useRef<((result: ReviewResult) => void) | undefined>(undefined)
+  function finish(result: ReviewResult) {
+    resolveReview.current?.(result)
+    resolveReview.current = undefined
+    reviewing.current = false
+  }
+  async function requestReview(
+    signal: AbortSignal,
+    source: string | StageFile[],
+    targetPort?: string,
+  ) {
+    if (reviewing.current || host.stale || host.busy || !ticket) throw new Error()
+    reviewing.current = true
+    const { launchToken } = ticket
+    try {
+      let item
+      if (typeof source === 'string') {
+        const checked = await host.call<{ digest: string; pluginId: string }>(
+          'ports/ui-review',
+          signal,
+          { launchToken, pluginId: source },
+        )
+        item = host.view?.graph?.packages.find(
+          (p) =>
+            !p.conflict &&
+            p.manifest.pluginId === source &&
+            checked.pluginId === source &&
+            p.digest === checked.digest,
+        )
+        if (!item) throw new Error()
+      } else {
+        const data = await panelUpload(source, signal)
+        signal.throwIfAborted()
+        item = await host.call<Upload>('ports/ui-stage', signal, data, true, false, {
+          'X-Aar-Ui-Launch': launchToken,
+          ...(targetPort && { 'X-Aar-Ui-Port': targetPort }),
+        })
+      }
+      signal.throwIfAborted()
+      review.origin.current = document.activeElement
+      review.setItem(item)
+      return new Promise<ReviewResult>((resolve) => {
+        resolveReview.current = resolve
+      })
+    } catch (e) {
+      reviewing.current = false
+      if (!signal.aborted && e instanceof Rejection && e.message === 'ui_launch_invalid')
+        flushSync(restart)
+      throw e
+    }
+  }
   const [attempt, retry] = useState(0)
   const [failed, setFailed] = useState(false)
   const [ticket, setTicket] = useState<Ticket>()
@@ -160,9 +243,9 @@ function Session({
         : call<T>('Host.Management.Query', params, signal)
     }
     const [contract, params, signal] = args
-    const statusWrite = contract === 'Host.Status.Command'
+    const hostWrite = contract === 'Host.Status.Command' || contract === 'Host.Plugins.Command'
     const serializeWrite =
-      statusWrite || (contract === 'Host.Management.Command' && params.operation === 'save')
+      hostWrite || (contract === 'Host.Management.Command' && params.operation === 'save')
     try {
       return await host.call<T>(
         'ports/ui-call',
@@ -179,7 +262,7 @@ function Session({
         flushSync(restart)
       throw error
     } finally {
-      if (statusWrite && !signal.aborted) await host.refresh()
+      if (hostWrite && !signal.aborted) await host.refresh()
     }
   }
   function navigate(method: string, id?: string) {
@@ -195,15 +278,25 @@ function Session({
       location.hash = '#/' + encodeURIComponent(id)
       return
     }
-    const pkg = host.view?.graph?.packages.find((p) => p.manifest.pluginId === id && !p.conflict)
-    if (method !== 'navigation.reviewPlugin' || !pkg || host.busy) throw new Error()
-    review.setItem(pkg)
+    throw new Error()
   }
   return (
     <>
-      {children({ ticket, call, navigate, fail: () => setFailed(true) })}
+      {children({ ticket, call, navigate, review: requestReview, fail: () => setFailed(true) })}
       {review.item && (
-        <Installer host={host} state={review} done={() => void host.refresh()} locate={() => {}} />
+        <Installer
+          host={host}
+          state={review}
+          done={(contributionId) =>
+            finish({
+              outcome: 'committed',
+              pluginId: review.item?.manifest.pluginId,
+              contributionId,
+            })
+          }
+          locate={(pluginId) => finish({ outcome: 'locate', pluginId })}
+          cancelled={() => finish({ outcome: 'cancelled' })}
+        />
       )}
     </>
   )

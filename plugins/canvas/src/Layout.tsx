@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useEffect, useRef, useState } from 'react'
 import { RotateCcw, Save } from 'lucide-react'
 import { edit, type Graph, type Layout, type Point, nodeId } from './graph'
 import type { Host } from './useHost'
@@ -16,7 +16,10 @@ export function positions(graph: Graph, saved: Layout['nodes']) {
       124 + p.manifest.parts.reduce((n, x) => n + 32 + 52 * x.ports.length, 0),
     ]),
   )
-  heights.set(consoleId, 356)
+  heights.set(
+    consoleId,
+    124 + graph.console.parts.reduce((n, x) => n + 32 + 52 * x.ports.length, 0),
+  )
   const columns = [0, 496].map((x) => ({ x, y: 0 }))
   function reserve(id: string, { x, y }: Point) {
     for (const col of columns)
@@ -33,11 +36,28 @@ export function positions(graph: Graph, saved: Layout['nodes']) {
 }
 export function useLayout(host: Host) {
   const remote = host.view!.layout
-  const [base, setBase] = useState<Layout | null>(remote)
-  const [draft, setDraft] = useState<Layout>()
+  const [initial] = useState(() =>
+    host.draft?.current
+      ? (JSON.parse(host.draft.current) as { base: Layout; draft: Layout })
+      : undefined,
+  )
+  const [base, setBase] = useState<Layout | null>(initial?.base ?? remote)
+  const [draft, setDraft] = useState<Layout | undefined>(initial?.draft)
+  useLayoutEffect(() => {
+    if (host.draft) {
+      host.draft.current = draft ? JSON.stringify({ base, draft }) : undefined
+      host.bridge.panel.setDirty(!!draft, host.draft.current)
+    }
+  }, [base, draft])
   const [undo, setUndo] = useState<Layout>()
   const [latest, setLatest] = useState<Layout>()
-  const [message, setMessage] = useState('')
+  const [message, setMessage] = useState(() =>
+    host.bridge?.context.draftDiscarded && remote && !initial
+      ? remote.revision === 0
+        ? '· 已恢复初始布局'
+        : '· 已恢复上次保存的版本'
+      : '',
+  )
   const [saving, setSaving] = useState(false)
   const [reset, setReset] = useState(0)
   const locked = useRef(false)
@@ -53,7 +73,7 @@ export function useLayout(host: Host) {
     }
   }, [remote, draft])
   function update(changes: Partial<Layout>) {
-    if (!base || locked.current || conflict) return
+    if (host.writable === false || !remote || !base || locked.current || conflict) return
     setUndo(undefined)
     setDraft((prior) => ({ ...(prior ?? base), ...changes }))
     setMessage('')
@@ -64,7 +84,7 @@ export function useLayout(host: Host) {
     setSaving(true)
     try {
       const result = await host.call<Layout>(
-        'canvas/layout',
+        'save-layout',
         new AbortController().signal,
         { ...edit(base), nodes: draft.nodes, viewport: draft.viewport },
         true,

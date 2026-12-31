@@ -16,7 +16,13 @@ const config = {
   lastKnownGoodRevision: 1,
   panelOverrides: {},
 }
-const panel = { panelId: 'canvas', label: '测试画布', enabled: false, active: false, fault: '加载异常' }
+const panel = {
+  panelId: 'canvas',
+  label: '测试画布',
+  enabled: false,
+  active: false,
+  fault: '加载异常',
+}
 
 function mount(write: (path: string, options: RequestInit) => Promise<Response>) {
   const data: Record<string, unknown> = {
@@ -79,6 +85,7 @@ it('serializes saves, compares the 409 draft and clears private state on 401', a
   screen.getByDisplayValue('其他窗口')
   fireEvent.click(screen.getByText('重新扫描'))
   await screen.findByLabelText('管理令牌')
+  expect(screen.queryByText(/未保存的更改已丢失/)).toBeNull()
   expect(screen.queryByDisplayValue('其他窗口')).toBeNull()
   expect(screen.queryByText('/data')).toBeNull()
 })
@@ -197,7 +204,9 @@ it('discards the old subject after a rejected rebased save and requires a fresh 
   const post = vi
     .fn()
     .mockResolvedValueOnce(Response.json({ error: 'revision_conflict', current }, { status: 409 }))
-    .mockResolvedValueOnce(Response.json({ error: 'subject_changed', current: null }, { status: 409 }))
+    .mockResolvedValueOnce(
+      Response.json({ error: 'subject_changed', current: null }, { status: 409 }),
+    )
     .mockResolvedValueOnce(new Response(null, { status: 401 }))
   const data = mount(post)
   fireEvent.change(await screen.findByDisplayValue('初始'), { target: { value: '旧草稿' } })
@@ -240,7 +249,10 @@ it('isolates a draft when refresh finds another subject at the same revision', a
   await screen.findByText(/主体已变更/)
 })
 
-const page = { title: '笔记', fields: [{ key: 'text', type: 'text', label: '内容', required: true }] }
+const page = {
+  title: '笔记',
+  fields: [{ key: 'text', type: 'text', label: '内容', required: true }],
+}
 const target = 'notes/main/edit'
 async function openSettings() {
   await waitFor(() =>
@@ -322,6 +334,7 @@ it('serializes settings commands, keeps the 409 draft and clears protected field
   fireEvent.click(screen.getByText('保留我的值'))
   fireEvent.click(screen.getByText('保存设置'))
   await screen.findByLabelText('管理令牌')
+  expect(screen.getByRole('alert').textContent).toContain('未保存的更改已丢失')
   expect(screen.queryByDisplayValue('未保存')).toBeNull()
   location.hash = ''
 })
@@ -336,7 +349,9 @@ it('locks writes on offline, requires readback, then clears cached inputs on acc
   await screen.findByText(/已断线/)
   expect((screen.getByText('保存设置') as HTMLButtonElement).disabled).toBe(true)
   fireEvent.click(screen.getByText('重新连接'))
-  await waitFor(() => expect((screen.getByText('保存设置') as HTMLButtonElement).disabled).toBe(false))
+  await waitFor(() =>
+    expect((screen.getByText('保存设置') as HTMLButtonElement).disabled).toBe(false),
+  )
   screen.getByDisplayValue('本地草稿')
   data['ports/console'] = { ports: [], contributions: [] }
   fireEvent.focus(window)
@@ -378,14 +393,29 @@ it('renders declarative text literally and isolates unknown renderers', async ()
   location.hash = ''
 })
 
-vi.mock('./Canvas', () => ({
-  Canvas: ({ layout }: { layout: ReturnType<typeof import('./Layout').useLayout> }) => (
-    <button onClick={() => layout.update({ viewport: { x: 0, y: 0, zoom: 2 } })}>
-      缩放 {layout.current?.viewport.zoom}
-    </button>
-  ),
-}))
-
+async function handshake() {
+  const frame = await waitFor(() => {
+    const el = document.querySelector('iframe')!
+    expect(el?.contentWindow).toBeTruthy()
+    return el
+  })
+  const send = vi.spyOn(frame.contentWindow!, 'postMessage')
+  window.dispatchEvent(
+    new MessageEvent('message', {
+      source: frame.contentWindow,
+      origin: 'null',
+      data: { type: 'aar:ready', launchId: 'demo' },
+    }),
+  )
+  const [init, , ports] = send.mock.calls[0] as unknown as [
+    { draft?: string },
+    string,
+    MessagePort[],
+  ]
+  const port = ports![0] as MessagePort
+  port.postMessage({ type: 'aar:mounted' })
+  return { frame, init, port }
+}
 it.each(['panel 409', 'ports/console', 'plugins/graph'])(
   'retains both drafts across %s until verified',
   async (failure) => {
@@ -393,6 +423,15 @@ it.each(['panel 409', 'ports/console', 'plugins/graph'])(
     const writes: string[] = []
     const current = { ...config, revision: 2 }
     const data = settings(async (path) => {
+      if (path.endsWith('ui-launch'))
+        return Response.json({
+          target: 'board',
+          launchToken: 'test',
+          launchId: 'demo',
+          entryUrl: '/api/plugin-ui/test/__aar_host__.html',
+          kind: 'panel',
+          digest: '1',
+        })
       if (path.endsWith('query'))
         return Response.json({ status: 'ok', settingsRevision: 1, values: { text: remote } })
       writes.push(path)
@@ -403,18 +442,23 @@ it.each(['panel 409', 'ports/console', 'plugins/graph'])(
       id: 'board',
       label: '画布',
       contract: 'Manager.UI.Panel',
-      renderer: 'plugin-canvas',
+      renderer: 'plugin-ui',
+      pluginId: 'board',
+      panel: { layout: 'workspace' },
     })
-    data['canvas/layout'] = {
-      subjectId: 'subject',
-      revision: 0,
-      nodes: {},
-      viewport: { x: 0, y: 0, zoom: 1 },
-    }
+    ;(data['plugins/graph'] as { packages: unknown[] }).packages.push({
+      manifest: { pluginId: 'board', parts: [] },
+      trusted: true,
+      effective: true,
+      grants: ['ui.execute'],
+      digest: '1',
+    })
     await openSettings()
     fireEvent.change(await screen.findByDisplayValue('已发布'), { target: { value: '本地' } })
     fireEvent.click(screen.getByRole('link', { name: '画布' }))
-    fireEvent.click(await screen.findByText('缩放 1'))
+    const first = await handshake()
+    first.port.postMessage({ type: 'aar:dirty', dirty: true, draft: 'zoom 2' })
+    await waitFor(() => expect(first.frame.dataset.dirty).toBe('true'))
     fireEvent.click(screen.getByRole('link', { name: '宿主恢复' }))
     await screen.findByText('启用')
     const saved = data[failure]
@@ -439,7 +483,7 @@ it.each(['panel 409', 'ports/console', 'plugins/graph'])(
     screen.getByDisplayValue('本地')
     fireEvent.click(screen.getByText('保留我的值'))
     fireEvent.click(screen.getByRole('link', { name: '画布' }))
-    await screen.findByText('缩放 2')
+    expect((await handshake()).init.draft).toBe('zoom 2')
     expect(writes).toEqual(failure === 'panel 409' ? ['/api/host/panels/canvas/enable'] : [])
     location.hash = ''
   },
@@ -460,7 +504,8 @@ it.each(['session', 'subject', 'binding'])(
     expect(document.querySelector('[data-dirty=true]')).toBeTruthy()
     const graph = data['plugins/graph'] as { bindings: { from: string }[]; subjectId: string }
     const saved = graph.bindings
-    if (loss === 'session') Object.assign(data['auth/session'] as object, { csrfToken: 'replacement' })
+    if (loss === 'session')
+      Object.assign(data['auth/session'] as object, { csrfToken: 'replacement' })
     if (loss === 'subject') {
       graph.subjectId = 'replacement'
       Object.assign(data['host/status'] as object, { subjectId: graph.subjectId })
@@ -468,6 +513,8 @@ it.each(['session', 'subject', 'binding'])(
     if (loss === 'binding') graph.bindings = saved.filter((l) => l.from !== target)
     fireEvent.focus(window)
     await waitFor(() => expect(document.querySelector('[data-dirty=true]')).toBeNull())
+    if (loss === 'session')
+      expect(screen.getByRole('alert').textContent).toContain('未保存的更改已丢失')
     graph.bindings = saved
     data['ports/console'] = ports
     fireEvent.focus(window)
@@ -757,7 +804,8 @@ it.each(['equal', 'assembly', 'limit', 'unknown'])(
           status: 'ok',
           values: {
             text:
-              commands.length && (mode === 'unknown' || (mode === 'assembly' && commands.length > 1))
+              commands.length &&
+              (mode === 'unknown' || (mode === 'assembly' && commands.length > 1))
                 ? '新值'
                 : '原值',
           },
@@ -824,7 +872,8 @@ it.each(['schema', 'digest', 'command', 'subject'])(
         catalog.contributions[0].page = { ...page, title: '已更换' }
       }
       if (loss === 'digest') graph.packages[0].digest = 'replacement'
-      if (loss === 'command') graph.bindings = graph.bindings.filter((l) => !l.from.endsWith('/command'))
+      if (loss === 'command')
+        graph.bindings = graph.bindings.filter((l) => !l.from.endsWith('/command'))
       if (loss === 'subject') {
         graph.subjectId = 'new'
         Object.assign(data['host/status'] as object, { subjectId: 'new' })
@@ -842,7 +891,9 @@ it.each(['schema', 'digest', 'command', 'subject'])(
 )
 
 it('marks only changed fields and clears a reverted draft without saving', async () => {
-  settings(async () => Response.json({ status: 'ok', values: { text: '原值' }, settingsRevision: 1 }))
+  settings(async () =>
+    Response.json({ status: 'ok', values: { text: '原值' }, settingsRevision: 1 }),
+  )
   await openSettings()
   const input = await screen.findByDisplayValue('原值')
   fireEvent.change(input, { target: { value: '修改' } })
@@ -1090,13 +1141,9 @@ it('uses distribution order and default, then declared order, independently of r
   data['ports/console'] = { ports: [], contributions: entries, navigation }
   await screen.findByText('page-c')
   expect(screen.getByRole('navigation').querySelectorAll('a').length).toBe(5)
-  expect([...screen.getByRole('navigation').querySelectorAll('a')].map((a) => a.textContent)).toEqual([
-    'd',
-    'b',
-    'a',
-    'c',
-    '设置',
-  ])
+  expect(
+    [...screen.getByRole('navigation').querySelectorAll('a')].map((a) => a.textContent),
+  ).toEqual(['d', 'b', 'a', 'c', '设置'])
   navigation.defaultPanel = 'missing'
   fireEvent.focus(window)
   await screen.findByText('page-d')
@@ -1173,25 +1220,6 @@ it.each([
         label: '独立面板',
       },
     ],
-  }
-  async function handshake() {
-    const frame = await waitFor(() => {
-      const el = document.querySelector('iframe')!
-      expect(el?.contentWindow).toBeTruthy()
-      return el
-    })
-    const send = vi.spyOn(frame.contentWindow!, 'postMessage')
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        source: frame.contentWindow,
-        origin: 'null',
-        data: { type: 'aar:ready', launchId: 'demo' },
-      }),
-    )
-    const [init, , ports] = send.mock.calls[0] as unknown as [{ draft?: string }, string, MessagePort[]]
-    const port = ports![0] as MessagePort
-    port.postMessage({ type: 'aar:mounted' })
-    return { frame, init, port }
   }
   const first = await handshake()
   first.port.postMessage({ type: 'aar:dirty', dirty: true, draft: 'local' })
@@ -1408,3 +1436,319 @@ it('guards back from explicit recovery to a different implicit default', async (
   screen.getByDisplayValue('本地')
   history.replaceState(null, '', '/')
 })
+
+it('keeps settings and the draft open if a query is bound only on a sibling part', async () => {
+  const show = HTMLDialogElement.prototype.showModal
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true
+  }
+  try {
+    const data = settings(async () =>
+      Response.json({ status: 'ok', settingsRevision: 1, values: { text: '原文' } }),
+    )
+    const ports = data['ports/console'] as { contributions: unknown[] }
+    ports.contributions.push({
+      id: 'demo/main/show',
+      pluginId: 'demo',
+      renderer: 'plugin-ui',
+      label: '检查器',
+      contract: 'Manager.UI.Panel',
+    })
+    const graph = data['plugins/graph'] as { packages: unknown[]; bindings: unknown[] }
+    graph.packages.push({
+      manifest: {
+        pluginId: 'demo',
+        parts: [{ id: 'aux', ports: [{ id: 'read', contract: 'Host.Plugins.Query' }] }],
+      },
+      parts: [{ id: 'aux', effective: true }],
+      digest: '1',
+      trusted: true,
+      effective: true,
+      grants: ['ui.execute', 'host.plugins.read'],
+    })
+    graph.bindings.push({ from: 'host.console/p/query', to: 'demo/aux/read' })
+    await openSettings()
+    fireEvent.change(await screen.findByDisplayValue('原文'), { target: { value: '未完成' } })
+    fireEvent.click(screen.getByText('查看连接'))
+    await screen.findByText(/暂无可用的连接面板/)
+    fireEvent.click(screen.getByText('返回'))
+    expect(screen.getByDisplayValue('未完成')).toBeTruthy()
+  } finally {
+    HTMLDialogElement.prototype.showModal = show
+    location.hash = ''
+  }
+})
+
+it('confirms only the selected detached host input at the displayed graph revision', async () => {
+  const query = { from: 'host.console/main/q', to: 'demo/main/q' }
+  const command = { from: 'host.console/main/c', to: 'demo/main/c' }
+  const detached = [query, command, { from: 'host.console/main/q', to: 'demo/other/q' }]
+  const graph = {
+    subjectId: 'subject',
+    revision: 4,
+    console: { pluginId: 'host.console', parts: [] },
+    bindings: [] as typeof detached,
+    compatibility: detached.map((l) => ({ ...l, reason: 'detached' })),
+    detached,
+    gaps: [{ port: query.to, missing: 1, reason: 'unbound' }],
+    packages: [
+      {
+        enabled: true,
+        trusted: true,
+        grants: ['read'],
+        digest: '1',
+        manifest: {
+          pluginId: 'demo',
+          parts: [
+            {
+              id: 'main',
+              ports: [
+                { id: 'q', direction: 'input', contract: 'Host.Plugins.Query', permission: 'read' },
+                {
+                  id: 'c',
+                  direction: 'input',
+                  contract: 'Host.Plugins.Command',
+                  permission: 'write',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+  }
+  const post = vi.fn(async (_path: string, _options: RequestInit) => {
+    graph.bindings = [query]
+    graph.compatibility = graph.compatibility.slice(1)
+    return Response.json(graph)
+  })
+  const data = mount(post)
+  data['plugins/graph'] = graph
+  data['host/panels'] = {
+    revision: 1,
+    panels: [
+      {
+        ...panel,
+        panelId: 'demo/main/ui',
+        pluginId: 'demo',
+        enabled: true,
+        reason: 'inactive',
+        fault: null,
+      },
+    ],
+  }
+  const reconnect = await screen.findByText('重新连接 · 读取插件图')
+  expect(screen.queryByText('重新连接 · 管理插件')).toBeNull()
+  const row = reconnect.closest('article')!
+  expect(row.textContent).toContain('读取断开 · 不可用')
+  expect(row.textContent).not.toContain(query.to)
+  fireEvent.click(reconnect)
+  expect(row.querySelector('aside')).toBeNull()
+  expect(row.textContent).toContain('宿主 → 测试画布')
+  expect(row.textContent).toContain('读取插件目录、授权、连接和布局')
+  const details = row.querySelector('details')!
+  expect(details.open).toBe(false)
+  expect(details.textContent).toContain(query.from + ' → ' + query.to)
+  expect(row.textContent!.split(query.to)).toHaveLength(2)
+  fireEvent.click(screen.getByText('取消'))
+  expect(document.activeElement).toBe(screen.getByText('重新连接 · 读取插件图'))
+  expect(post).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByText('重新连接 · 读取插件图'))
+  const apply = screen.getByText('确认重连')
+  fireEvent.click(apply)
+  fireEvent.click(apply)
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+  expect(post.mock.calls[0][0]).toBe('/api/plugins/commit')
+  expect(JSON.parse(String(post.mock.calls[0][1].body))).toEqual({
+    expectedSubjectId: 'subject',
+    expectedRevision: 4,
+    changeId: expect.any(String),
+    actions: [{ kind: 'connect', ...query }],
+  })
+})
+
+it('offers the real folder chooser next to the empty panel message', async () => {
+  const data = mount(vi.fn())
+  data['plugins/graph'] = { subjectId: 'subject', packages: [], gaps: [] }
+  data['host/panels'] = { revision: 1, panels: [] }
+  const empty = await screen.findByText('未发现面板')
+  expect(empty.closest('section')!.contains(screen.getByText('选择文件夹'))).toBe(true)
+  expect(screen.queryByText('拖入插件文件夹')).toBeNull()
+})
+
+it('shows a single read-only state and management scope before reconnecting an active panel', async () => {
+  const post = vi.fn()
+  const data = mount(post)
+  const link = { from: 'host.console/main/manage', to: 'demo/main/manage' }
+  data['plugins/graph'] = {
+    subjectId: 'subject',
+    revision: 4,
+    console: { pluginId: 'host.console', parts: [] },
+    bindings: [],
+    gaps: [],
+    compatibility: [{ ...link, reason: 'detached' }],
+    packages: [
+      {
+        enabled: true,
+        trusted: true,
+        grants: ['write'],
+        digest: '1',
+        manifest: {
+          pluginId: 'demo',
+          parts: [
+            {
+              id: 'main',
+              ports: [
+                {
+                  id: 'manage',
+                  direction: 'input',
+                  contract: 'Host.Plugins.Command',
+                  permission: 'write',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+  }
+  data['host/panels'] = {
+    revision: 1,
+    panels: [
+      {
+        ...panel,
+        panelId: 'demo/main/ui',
+        pluginId: 'demo',
+        enabled: true,
+        active: true,
+        fault: null,
+      },
+    ],
+  }
+  const reconnect = await screen.findByText('重新连接 · 管理插件')
+  const row = reconnect.closest('article')!
+  expect(row.textContent).toContain('管理断开 · 只读')
+  expect(row.textContent).not.toContain('已加载')
+  fireEvent.click(reconnect)
+  expect(row.querySelector('aside')).toBeNull()
+  expect(row.textContent).toContain('宿主 → 测试画布')
+  expect(row.textContent).toContain('修改连接与布局、启停插件、撤权和卸载')
+  expect(row.querySelector('details')?.open).toBe(false)
+  fireEvent.click(screen.getByText('取消'))
+  expect(post).not.toHaveBeenCalled()
+})
+
+it.each(['cancel', 'peer', 'dismiss', 'unrelated', 'clean'])(
+  'scopes disable and draft loss to one workspace (%s)',
+  async (mode) => {
+    const target = 'demo/main/ui'
+    const hash = '#/' + encodeURIComponent(target)
+    history.replaceState(null, '', hash)
+    const writes: string[] = []
+    const data = mount(async (path) => {
+      if (path.endsWith('/ui-launch'))
+        return Response.json({
+          target,
+          launchToken: 'ticket',
+          launchId: 'demo',
+          entryUrl: '/api/plugin-ui/ticket/__aar_host__.html',
+          kind: 'panel',
+          digest: '1',
+        })
+      if (path.endsWith('/disable')) writes.push(path)
+      return Response.json({ revision: 2 })
+    })
+    const item = {
+      id: target,
+      contract: 'Manager.UI.Panel',
+      renderer: 'plugin-ui',
+      pluginId: 'demo',
+      label: '工作区',
+      panel: { layout: 'workspace' },
+    }
+    data['plugins/graph'] = {
+      subjectId: 'subject',
+      revision: 1,
+      bindings: [],
+      gaps: [],
+      compatibility: [],
+      console: { pluginId: 'host.console', parts: [] },
+      packages: [
+        {
+          manifest: { pluginId: 'demo', parts: [], name: 'Demo' },
+          trusted: true,
+          enabled: true,
+          effective: true,
+          grants: ['ui.execute'],
+          digest: '1',
+        },
+      ],
+    }
+    function snapshot(disabled?: string) {
+      const status = data['host/status'] as { config: typeof config }
+      status.config = { ...config, panelOverrides: disabled ? { [disabled]: false } : {} }
+      data['ports/console'] = {
+        ports: [],
+        contributions: [item, homePanel].filter((c) => c.id !== disabled),
+      }
+      data['host/panels'] = {
+        revision: 1,
+        panels: [item, homePanel].map((c) => ({
+          panelId: c.id,
+          label: c.label,
+          enabled: c.id !== disabled,
+          active: c.id !== disabled,
+        })),
+      }
+    }
+    snapshot()
+    const first = await handshake()
+    if (mode !== 'clean') {
+      first.port.postMessage({ type: 'aar:dirty', dirty: true, draft: 'private draft' })
+      await waitFor(() => expect(first.frame.dataset.dirty).toBe('true'))
+    }
+    if (mode === 'cancel' || mode === 'clean') {
+      await moveTo('#recovery')
+      const row = (await screen.findByText('工作区', { selector: 'b' })).closest('article')!
+      fireEvent.click(row.querySelector('.actions button')!)
+      if (mode === 'clean') {
+        await waitFor(() => expect(writes).toHaveLength(1))
+        expect(screen.queryByText('确认停用')).toBeNull()
+      } else {
+        expect(writes).toHaveLength(0)
+        expect(screen.getByText('确认停用')).toBeTruthy()
+        fireEvent.click(screen.getByText('取消'))
+        expect(screen.queryByText('确认停用')).toBeNull()
+        expect(document.activeElement).toBe(row.querySelector('.actions button'))
+        fireEvent.click(row.querySelector('.actions button')!)
+        fireEvent.click(screen.getByText('返回编辑'))
+        expect((await handshake()).init.draft).toBe('private draft')
+        expect(writes).toHaveLength(0)
+      }
+    } else {
+      snapshot(mode === 'unrelated' ? homePanel.id : target)
+      fireEvent.focus(window)
+      if (mode !== 'unrelated') {
+        await screen.findByText('此面板已不可用')
+        expect(document.querySelector('iframe,[data-dirty=true]')).toBeNull()
+        expect(screen.getByRole('alert').textContent).toContain('未保存的更改已丢失')
+        expect(document.body.textContent).not.toContain('private draft')
+        if (mode === 'dismiss') fireEvent.click(screen.getByText('关闭提示'))
+        snapshot()
+        fireEvent.focus(window)
+        const next = await handshake()
+        expect(next.init.draft).toBeUndefined()
+        expect(next.init).toMatchObject({ context: { draftDiscarded: true } })
+        expect(!!screen.queryByRole('alert')).toBe(mode === 'peer')
+      } else {
+        await waitFor(() => expect(screen.queryByRole('link', { name: '首页' })).toBeNull())
+        expect(first.frame.isConnected).toBe(true)
+        expect(screen.queryByRole('alert')).toBeNull()
+        await moveTo('#recovery')
+        await moveTo(hash)
+        expect((await handshake()).init.draft).toBe('private draft')
+      }
+    }
+    history.replaceState(null, '', '/')
+  },
+)

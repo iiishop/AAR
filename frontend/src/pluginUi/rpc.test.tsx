@@ -67,8 +67,18 @@ async function mount(context: AarPluginUiContext) {
   )
   await waitFor(() => expect(launch).toBeDefined())
   call.mockClear()
-  function send(method: 'ports.query' | 'ports.command', params: Record<string, unknown>) {
-    return dispatch({ type: 'aar:rpc', id: '1', method, params }, context, launch, signal, vi.fn())
+  function send(
+    method: 'ports.query' | 'ports.command' | 'navigation.reviewPlugin' | 'plugins.stageReview',
+    params: Record<string, unknown>,
+    requestSignal = signal,
+  ) {
+    return dispatch(
+      { type: 'aar:rpc', id: '1', method, params },
+      context,
+      launch,
+      requestSignal,
+      vi.fn(),
+    )
   }
   return { call, send }
 }
@@ -228,4 +238,74 @@ it('posts a generic command with the host CSRF header and ignores frame routing 
   } finally {
     vi.unstubAllGlobals()
   }
+})
+
+it('requires host approval for review and serializes stage requests without revealing a ticket', async () => {
+  const { call, send } = await mount(panel)
+  call.mockRejectedValueOnce(new Error('permission'))
+  await expect(send('navigation.reviewPlugin', { pluginId: 'demo' })).rejects.toThrow('permission')
+  expect(call.mock.calls[0]).toEqual([
+    'ports/ui-review',
+    signal,
+    { launchToken: 'token', pluginId: 'demo' },
+  ])
+  const file = new File(['{}'], 'aar-plugin.json')
+  let reject!: (reason: Error) => void
+  call.mockReturnValueOnce(
+    new Promise((_, fail) => {
+      reject = fail
+    }),
+  )
+  const params = { files: [{ file, path: file.name }], targetPort, launchToken: 'injected' }
+  const first = send('plugins.stageReview', params)
+  await expect(send('plugins.stageReview', params)).rejects.toThrow()
+  await waitFor(() => expect(call).toHaveBeenCalledTimes(2))
+  expect(call.mock.calls[1]).toEqual([
+    'ports/ui-stage',
+    signal,
+    expect.any(FormData),
+    true,
+    false,
+    { 'X-Aar-Ui-Launch': 'token', 'X-Aar-Ui-Port': targetPort },
+  ])
+  reject(new Error('permission'))
+  await expect(first).rejects.toThrow('permission')
+  expect(document.querySelector('dialog')).toBeNull()
+})
+
+it('snapshots panel files as bytes after validating the whole package and before staging', async () => {
+  const { call, send } = await mount(panel)
+  const manifest = new File(['{}'], 'aar-plugin.json')
+  const binary = new File([new Uint8Array([0, 255, 42])], 'Reader.dll')
+  const read = vi.spyOn(binary, 'arrayBuffer')
+  const files = [
+    { file: binary, path: 'lib/Reader.dll' },
+    { file: manifest, path: manifest.name },
+  ]
+  await expect(send('plugins.stageReview', { files: [...files, ...files] })).rejects.toThrow()
+  expect(read).not.toHaveBeenCalled()
+  call.mockRejectedValue(new Error('stop before review'))
+  read.mockRejectedValueOnce(new DOMException('file changed', 'NotReadableError'))
+  await expect(send('plugins.stageReview', { files })).rejects.toThrow('stage_read_failed')
+  expect(call).not.toHaveBeenCalled()
+  await expect(send('plugins.stageReview', { files })).rejects.toThrow('stop before review')
+  const body = call.mock.calls[0][2] as FormData
+  const staged = body.getAll('files') as File[]
+  expect(staged.map((f) => f.name)).toEqual(['lib/Reader.dll', 'aar-plugin.json'])
+  expect(Array.from(new Uint8Array(await staged[0].arrayBuffer()))).toEqual([0, 255, 42])
+  expect(read).toHaveBeenCalledTimes(2)
+})
+
+it('does not stage a late file read after its panel is closed', async () => {
+  const { call, send } = await mount(panel)
+  const file = new File(['{}'], 'aar-plugin.json')
+  const controller = new AbortController()
+  vi.spyOn(file, 'arrayBuffer').mockImplementationOnce(async () => {
+    controller.abort()
+    return new ArrayBuffer(2)
+  })
+  await expect(
+    send('plugins.stageReview', { files: [{ file, path: file.name }] }, controller.signal),
+  ).rejects.toMatchObject({ name: 'AbortError' })
+  expect(call).not.toHaveBeenCalled()
 })

@@ -74,6 +74,8 @@ app.MapPost("/api/host/panels/{panelId}/enable", (string panelId, Change change)
 app.MapPost("/api/host/panels/{panelId}/disable", (string panelId, Change change) => host.Toggle(Uri.UnescapeDataString(panelId), false, change));
 app.MapPost("/api/ports/ui-launch", plugins.LaunchUi);
 app.MapPost("/api/ports/ui-call", host.CallUi);
+app.MapPost("/api/ports/ui-stage", host.StageUi);
+app.MapPost("/api/ports/ui-review", host.ReviewUi);
 app.MapDelete("/api/ports/ui-launch/{launchToken}", plugins.CloseUi);
 app.MapGet("/api/plugin-ui/{launchToken}/{**assetPath}", plugins.AssetUi)
     .WithMetadata(new AdminSessions.PublicRoute());

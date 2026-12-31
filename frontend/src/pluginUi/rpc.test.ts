@@ -39,7 +39,11 @@ it('forwards status calls without substituting the graph revision or accepting i
   expect(call).toHaveBeenCalledWith(query.contract, query, signal)
   const targetPort = 'other/main/data'
   send({ operation: 'get', targetPort }, 'ports.query')
-  expect(call).toHaveBeenCalledWith('Host.Management.Query', { operation: 'get', targetPort }, signal)
+  expect(call).toHaveBeenCalledWith(
+    'Host.Management.Query',
+    { operation: 'get', targetPort },
+    signal,
+  )
 })
 it.each([
   { operation: 'rebuild-storage' },
@@ -51,5 +55,49 @@ it.each([
 ])('rejects invalid status commands %o', (override) => {
   const { send, call } = setup()
   expect(() => send({ ...change, ...override })).toThrow('invalid_request')
+  expect(call).not.toHaveBeenCalled()
+})
+
+it('preserves graph and layout revisions but never accepts a supplied ticket', () => {
+  const { send, call, signal } = setup()
+  const base = { expectedRevision: 2, expectedSubjectId: 's', changeId: 'next' }
+  const query = {
+    contract: 'Host.Plugins.Query',
+    operation: 'preflight',
+    ...base,
+    payload: { actions: [{ kind: 'disable', pluginId: 'other' }] },
+  }
+  send({ ...query, launchToken: 'injected' }, 'ports.query')
+  expect(call).toHaveBeenCalledWith(query.contract, query, signal)
+  const save = {
+    ...base,
+    contract: 'Host.Plugins.Command',
+    operation: 'save-layout',
+    payload: { nodes: {}, viewport: { x: 0, y: 0, zoom: 1 } },
+  }
+  send({ ...save, launchToken: 'injected' })
+  expect(call).toHaveBeenCalledWith(save.contract, save, signal)
+  expect(() => send(query)).toThrow('invalid_request')
+})
+it.each([
+  { kind: 'trust' },
+  { kind: 'activate' },
+  { kind: 'install' },
+  { kind: 'enable', stageId: 'stage' },
+])('keeps installer actions out of panel RPC %o', (action) => {
+  const { send, call } = setup()
+  for (const read of [true, false]) {
+    expect(() =>
+      send(
+        {
+          ...change,
+          contract: read ? 'Host.Plugins.Query' : 'Host.Plugins.Command',
+          operation: read ? 'preflight' : 'commit',
+          payload: { actions: [action] },
+        },
+        read ? 'ports.query' : 'ports.command',
+      ),
+    ).toThrow('invalid_request')
+  }
   expect(call).not.toHaveBeenCalled()
 })

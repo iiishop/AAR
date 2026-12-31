@@ -75,11 +75,66 @@ npm run dev
 - 面板通过 `host.ports.query({operation:'get', targetPort: host.context.pluginId + '/main/edit'})` 读取本插件绑定的设置页。直接调用 `ports.command` 保存需传 `operation: 'save'`、目标、字段值 `payload`、上下文对应的 `expectedSubjectId` 和 `expectedRevision`、读取到的 `expectedSettingsRevision` 以及唯一 `changeId`。失败先核对当前值，勿盲目重发。定制设置页优先使用宿主草稿接口。
 - 仅授权可信代码。脚本可看到本页输入并调用本插件获权端口。宿主通过 `/api/ports/ui-launch` 签发短期资源地址，隔离框通过 MessageChannel 请求宿主代调 `/api/ports/ui-call`。插件无需管理凭据。反向代理须保留浏览器看到的回环 Host 和端口，避免资源被 CSP 拦截。变更包内任一文件后重新核对整包并授权。纯前端使用 `declarative` 即可，含 DLL 的包仍需重启。
 
+若主动断开面板自身的宿主输入，打开「宿主恢复 → 面板恢复」，在对应面板选择「重新连接」并核对能力与端口，点「确认重连」。每次只恢复所选连接。已撤回的权限需要另行核对安装与授权。空宿主可在「未发现面板」下直接选择文件夹。
+
+## 独立构建与替换连接面板
+
+从仓库根目录执行以下命令。只改插件时无需编译管理台。
+
+```bash
+cd plugins/canvas
+npm ci
+npm run typecheck
+npm test
+npm run build
+cd ../..
+dotnet test backend/AAR.slnx --filter FullyQualifiedName~OfficialDistributionMatchesEveryFile
+```
+
+[独立工程](plugins/canvas) 将 React、节点与连线、目录及布局编辑器打包为 [发行目录](backend/plugins/official/manager/canvas) 下的 `ui/main.mjs` 和 `ui/style.css`。部署插件时复制含清单的整个发行目录。维护官方预装时，核对上述测试报告的实际整包摘要，更新发行配置后重新构建并复测。已有主体升级时先替换旧包，在「宿主恢复」重新扫描，核对新摘要、安装和授权。旧的 `plugin-canvas` 渲染器已移除，原插件身份、布局和链接保留。
+
+### 用另一份实现验证替换
+
+1. 复制画布清单到插件目录外的新文件夹。设置唯一的 `pluginId`、名称和面板标题，保留同部件的查询与可选命令端口。将 `panel.layout` 改成 `page`，删除 `panel.ui.styles`，新建以下 `ui/main.mjs`。省略布局也使用普通页面，`workspace` 则占满导航下方空间并自行显示标题。
+2. 通过「宿主恢复 → 选择文件夹」安装并启用。授权 `use`、`ui.execute` 和 `host.plugins.read` 可查看插件路径、授权、装配与布局。只读时不授予 `host.plugins.manage`。验证扫描按钮时需另授管理权限，该权限还允许改接、启停、撤权、卸载、暂存和保存布局。
+3. 在已连接的设置页点「查看连接」。同部件绑定了有效 `Host.Plugins.Query` 的多个活动脚本面板按导航顺序供选择，单个直接打开，缺少提供方时可以返回继续编辑。移走原包并重新扫描，在新面板扫描后核对结果。移回原包再扫描即可恢复，摘要变化需重新授权。故障时可直接打开 `#recovery`。
+
+```js
+export async function mount(root, host) {
+  const label = document.createElement('p')
+  const button = document.createElement('button')
+  root.append(label, button)
+  async function read() {
+    const { graph } = await host.ports.query({ contract: 'Host.Plugins.Query', operation: 'snapshot' })
+    const id = host.context.focus?.pluginId
+    const links = graph.bindings.filter(link =>
+      !id || [link.from, link.to].some(key => key.startsWith(id + '/')))
+    label.textContent = (id ?? '全部') + ' · ' + links.length + ' 条绑定'
+    button.disabled = !host.context.hostInputs.includes(host.context.pluginId + '/main/pluginsCommand')
+    button.textContent = button.disabled ? '只读' : '重新扫描'
+  }
+  button.onclick = async () => {
+    button.disabled = true
+    try {
+      await host.ports.command({ contract: 'Host.Plugins.Command', operation: 'rescan' })
+      await read()
+    } catch {
+      label.textContent = '扫描结果待核对，请返回宿主恢复。'
+    }
+  }
+  await read()
+}
+```
+
+- 定位请求由 `host.context.focus` 携带 `pluginId` 和每次变化的 `nonce`。用 `host.panel.setImpacted(ids)` 标记预览将移除的贡献，取消或结束时传空数组。工作区用 `host.panel.setDirty(true, draft)` 提交的字符串可在同会话内跨页面恢复，停用面板或权限、绑定、包、主体变化时失效。宿主恢复页在停用有本窗草稿的面板前提供取消和返回编辑。跨窗停用时旧面板失去访问权，宿主清除对应草稿并提示编辑者。若 `host.context.draftDiscarded` 为 true，工作区应按最新快照标明实际恢复版本，不得重放旧草稿。
+- `snapshot` 返回 `graph`、`layout`、`layoutError`、`pluginsPath`、`panelOverrides` 和 `contributions`。布局不可用时仍能读图。插件管理命令 `rescan` 仅返回 `subjectId`、`ready` 和 `pluginsDirectoryExists`，扫描后用 `snapshot` 核对插件变化。查询操作 `preflight` 和命令操作 `commit` 共用顶层 `expectedSubjectId`、图的 `expectedRevision`、唯一 `changeId` 和 `payload.actions`。仅接受 connect、disconnect、enable、disable、revoke、uninstall。保存布局用 `save-layout`、布局自己的修订和 `payload: { viewport, nodes }`。冲突时从 `error.details.current` 核对布局并由用户决定如何合并。
+- `host.plugins.stageReview([{path, file}], targetPort?)` 传包内相对路径、File 和可选的完整命令端口键。`host.navigation.reviewPlugin(pluginId)` 复核磁盘包。宿主验证实时权限后打开受信弹窗，用户确认后才执行安装和授权。两者返回 `outcome`（committed、cancelled 或 locate）及可选的 `pluginId`、`contributionId`。提交后重新读取快照。
+
 ## 升级与替换宿主状态
 
 - 升级时完整替换 [状态包](backend/plugins/official/manager/status)，包括清单和整个 `ui/`。旧的 `host-status` 渲染器已移除。原身份和链接 `#/official.manager.status%2Fmain%2Fpanel` 保留。已有主体从「宿主恢复」重新扫描，核对来源和整包摘要后重新安装、授权并启用。原有主体不会因发行配置更新而重新获信。不要删除数据目录来触发预装。
 - 通过画布安装不同 ID 的同契约面板，或在没有画布时从「宿主恢复」导入。替代包声明 `plugin-ui` 和 `use`、`ui.execute`，绑定 `Host.Status.Query` 输入并授权 `host.status.read` 即可只读。需要写入时另接 `Host.Status.Command` 并授予 `host.status.manage`。这些权限可暴露本地路径、凭据引用和配置，管理权限还可停用面板、恢复配置和切换安全模式。核对新页面后可停用或移走旧包并重新扫描，无需重编管理台或 Daemon。插件失败时直达 `#recovery`，数据库重建仅在宿主恢复中可用。
-- `host.ports.query({contract:'Host.Status.Query',operation:'snapshot'})` 返回 `status`、`panels`、`ports`、`gaps`、`conflicts`。使用 `host.ports.command` 指定 `contract:'Host.Status.Command'`。除 `rescan` 外，传入顶层 `expectedSubjectId`、`expectedRevision`（取 `status.config.revision`）、唯一 `changeId` 及对应 `payload`。支持 `toggle-panel`（panelId、enabled）、`save-credentials`（credentials 整表）、`set-safe-mode`（enabled）、`restore-last-good`（confirm 为 true）。冲突时核对 `error.details.current` 或 `cycle`，禁止自动重放。面板可用 `host.panel.setDirty(true, draft)` 标记草稿，第二个参数可选，限 2,097,152 个 UTF-16 码元。当前页面在断线或读取修订不一致时仅在内存保留该字符串。恢复后从 `host.panel.draft` 取回，先核对最新状态和修订，再由用户决定是否提交。保存或放弃后调用 `host.panel.setDirty(false)`。离开页面、刷新浏览器、退出或确认身份、包、权限、绑定变化后不恢复。`host.navigation` 可调用 `openContribution(id)`、`openRecovery()`、`reviewPlugin(pluginId)`。授权提交留在宿主弹窗。
+- `host.ports.query({contract:'Host.Status.Query',operation:'snapshot'})` 返回 `status`、`panels`、`ports`、`gaps`、`conflicts`。使用 `host.ports.command` 指定 `contract:'Host.Status.Command'`。除 `rescan` 外，传入顶层 `expectedSubjectId`、`expectedRevision`（取 `status.config.revision`）、唯一 `changeId` 及对应 `payload`。支持 `toggle-panel`（panelId、enabled）、`save-credentials`（credentials 整表）、`set-safe-mode`（enabled）、`restore-last-good`（confirm 为 true）。冲突时核对 `error.details.current` 或 `cycle`，禁止自动重放。面板可用 `host.panel.setDirty(true, draft)` 标记草稿，第二个参数可选，限 2,097,152 个 UTF-16 码元。当前页面在断线或读取修订不一致时仅在内存保留该字符串。恢复后从 `host.panel.draft` 取回，先核对最新状态和修订，再由用户决定是否提交。保存或放弃后调用 `host.panel.setDirty(false)`。普通页面离开后不恢复。刷新浏览器、退出或确认身份、包、权限、绑定变化后不恢复。`host.navigation` 可调用 `openContribution(id)`、`openRecovery()`、`reviewPlugin(pluginId)`。授权提交留在宿主弹窗。
 - [发行配置](backend/plugins/official/distribution.json) 默认嵌入 Daemon。管理员可设置 `AAR_DISTRIBUTION_CONFIG` 指向插件目录外、无链接的受信 JSON 文件并重启。无效覆盖会报告 `distribution_invalid` 并跳过自动信任。仅首次引导应用 `preinstalled` 和 `defaultBindings`。修改官方包后核对全部文件，用 `dotnet test backend/AAR.slnx --filter FullyQualifiedName~OfficialDistributionMatchesEveryFile` 校验摘要。导航的 `panelOrder` 优先，余项按面板 `order`（−1000 至 1000，默认 100）和完整 ID 排序。空链接按 `defaultPanel`、首个有效功能页、宿主恢复依次选择。
 
 ## 插件目录与 SDK

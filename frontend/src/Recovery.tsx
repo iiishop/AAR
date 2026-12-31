@@ -1,5 +1,6 @@
-import { Info } from './Info'
 import { useRef, useState } from 'react'
+import { disconnected, Reconnect } from './PanelConnections'
+import { Info } from './Info'
 import {
   CircleCheck,
   CirclePause,
@@ -40,12 +41,14 @@ export function Recovery({
   host,
   open,
   title,
+  hasDraft,
   onDraftStart,
 }: {
   settingsDirty: boolean
   host: Host
   open: (id: string) => void
   title: string
+  hasDraft: (id: string) => boolean
   onDraftStart: () => void
 }) {
   const { view, busy, stale, message, backup, run, publish } = host
@@ -65,7 +68,11 @@ export function Recovery({
               <RefreshCw />
               刷新状态
             </button>
-            <button className="primary" disabled={!can('rescan')} onClick={() => run('host/rescan', {})}>
+            <button
+              className="primary"
+              disabled={!can('rescan')}
+              onClick={() => run('host/rescan', {})}
+            >
               <ScanSearch />
               重新扫描
             </button>
@@ -90,28 +97,61 @@ export function Recovery({
                 {!view.panels ? (
                   <p>面板状态待核对，请刷新状态。</p>
                 ) : !view.panels.length ? (
-                  <div className="empty">
-                    <Unplug />
-                    未发现面板
-                  </div>
+                  <>
+                    <div className="empty">
+                      <Unplug />
+                      未发现面板
+                    </div>
+                    {graph && <ImportButtons state={state} host={host} />}
+                  </>
                 ) : (
                   [...view.panels]
                     .sort((a, b) => Number(a.active) - Number(b.active))
                     .map((panel) => {
-                      const pkg = graph?.packages.find((p) => p.manifest.pluginId === panel.pluginId)
+                      const pkg = graph?.packages.find(
+                        (p) => p.manifest.pluginId === panel.pluginId,
+                      )
+                      const links = graph && pkg ? disconnected(graph, pkg, panel.panelId) : []
+                      const needsLink = links.some(({ to }) =>
+                        graph?.gaps.some((g) => g.port === to),
+                      )
+                      const readMissing = links.some(
+                        ({ port, to }) =>
+                          port.contract === 'Host.Plugins.Query' &&
+                          graph?.gaps.some((g) => g.port === to),
+                      )
+                      const manageMissing = links.some(
+                        ({ port, to }) =>
+                          port.contract === 'Host.Plugins.Command' &&
+                          !graph?.bindings.some((l) => l.to === to),
+                      )
                       const verify = ['permission', 'untrusted', 'not_installed'].includes(
                         panel.reason ?? '',
                       )
-                      const canvas = panel.renderer === 'plugin-canvas'
                       const path = 'panels/' + encodeURIComponent(panel.panelId)
                       return (
                         <article key={panel.panelId}>
                           <div className="line">
-                            <b>{panel.label}</b>
+                            <div className="panelName">
+                              <b>{panel.label}</b>
+                              <Info title="面板标识" trigger={<InfoIcon />}>
+                                <code>{panel.panelId}</code>
+                              </Info>
+                            </div>
                             {panel.fault ? (
                               <strong className="error">
                                 <TriangleAlert />
                                 加载失败
+                              </strong>
+                            ) : panel.enabled && !panel.active && readMissing ? (
+                              <strong className="why">
+                                <Unplug />
+                                读取断开 · 不可用
+                              </strong>
+                            ) : panel.active && manageMissing ? (
+                              <strong className="why">
+                                <Unplug />
+                                管理断开 · 只读
                               </strong>
                             ) : panel.active ? (
                               <strong className="ok">
@@ -125,13 +165,12 @@ export function Recovery({
                               </strong>
                             )}
                           </div>
-                          <Info title="面板标识">
-                            <code>{panel.panelId}</code>
-                          </Info>
-                          {!panel.active && panel.reason && (
+                          {!panel.active && panel.reason && !needsLink && (
                             <p>
                               {reason(panel.reason)}
-                              {!verify && panel.reason !== 'conflict' && ' · 将启用所需部件并恢复连接'}
+                              {!verify &&
+                                panel.reason !== 'conflict' &&
+                                ' · 将启用所需部件并恢复连接'}
                             </p>
                           )}
                           {panel.reason === 'conflict' &&
@@ -139,15 +178,38 @@ export function Recovery({
                               .filter((x) => x.manifest.pluginId === panel.pluginId)
                               .map((x) => <code key={x.relativePath}>{x.relativePath}</code>)}
                           {graph?.gaps
-                            .filter((g) => g.port.startsWith(panel.pluginId + '/'))
+                            .filter(
+                              (g) =>
+                                g.port.startsWith(panel.pluginId + '/') &&
+                                !links.some((link) => link.to === g.port),
+                            )
                             .map((g) => (
-                              <aside key={g.port}>
-                                {g.port} 缺 {g.missing} · {reason(g.reason)}
-                              </aside>
+                              <details key={g.port} className="portDetails">
+                                <summary>
+                                  缺 {g.missing} 条连接 · {reason(g.reason)}
+                                </summary>
+                                <code>{g.port}</code>
+                              </details>
                             ))}
                           {panel.fault && <p className="error">{panel.fault}</p>}
                           <div className="actions">
+                            {graph &&
+                              links.map((link) => (
+                                <Reconnect
+                                  key={JSON.stringify([
+                                    graph.revision,
+                                    pkg?.digest,
+                                    link.from,
+                                    link.to,
+                                  ])}
+                                  graph={graph}
+                                  host={host}
+                                  target={panel.label}
+                                  link={link}
+                                />
+                              ))}
                             {!panel.active &&
+                              !needsLink &&
                               (verify && pkg ? (
                                 <button disabled={locked} onClick={() => state.setItem(pkg)}>
                                   核对安装与授权
@@ -157,12 +219,9 @@ export function Recovery({
                                   disabled={
                                     locked || !status.ready || panel.reason === 'conflict' || verify
                                   }
-                                  autoFocus={canvas}
-                                  className={canvas ? 'primary' : ''}
                                   onClick={async () => {
                                     const next = await publish(path + '/enable')
                                     if (
-                                      canvas &&
                                       next?.panels?.some(
                                         (p) => p.panelId === panel.panelId && p.active,
                                       ) &&
@@ -171,16 +230,17 @@ export function Recovery({
                                       open(panel.panelId)
                                   }}
                                 >
-                                  {canvas ? '恢复插件画布' : panel.enabled ? '重试加载' : '启用'}
+                                  {panel.enabled ? '重试加载' : '启用'}
                                 </button>
                               ))}
                             {panel.enabled && (panel.active || !panel.reason) && (
-                              <button
-                                disabled={locked || !status.ready}
-                                onClick={() => publish(path + '/disable')}
-                              >
-                                停用
-                              </button>
+                              <DisablePanel
+                                key={config?.revision}
+                                dirty={hasDraft(panel.panelId)}
+                                locked={locked || !status.ready}
+                                open={() => open(panel.panelId)}
+                                disable={() => publish(path + '/disable')}
+                              />
                             )}
                           </div>
                         </article>
@@ -275,7 +335,9 @@ export function Recovery({
                 <button
                   className="error"
                   onClick={() => {
-                    if (confirm('将备份损坏库，创建新主体和空配置。原有数据不会自动导入。确定重建？'))
+                    if (
+                      confirm('将备份损坏库，创建新主体和空配置。原有数据不会自动导入。确定重建？')
+                    )
                       void run('host/recovery/rebuild-storage', { confirm: true })
                   }}
                 >
@@ -283,7 +345,7 @@ export function Recovery({
                 </button>
               )}
             </section>
-            {graph && !view.ports?.contributions.some((x) => x.renderer === 'plugin-canvas') && (
+            {graph && (
               <section>
                 <h2>
                   {!graph.packages.length
@@ -302,7 +364,7 @@ export function Recovery({
                     </button>
                   </article>
                 ))}
-                <ImportButtons state={state} host={host} />
+                {view.panels?.length !== 0 && <ImportButtons state={state} host={host} />}
               </section>
             )}
             {(state.item || state.manual) && (
@@ -382,6 +444,59 @@ function PortList({ data }: { data: Ports | null }) {
         </table>
       )}
     </section>
+  )
+}
+
+function DisablePanel({
+  dirty,
+  locked,
+  open,
+  disable,
+}: {
+  dirty: boolean
+  locked: boolean
+  open: () => void
+  disable: () => void
+}) {
+  const [confirming, confirm] = useState(false)
+  const restoreFocus = useRef(false)
+  if (!dirty || !confirming)
+    return (
+      <button
+        ref={(button) => {
+          if (button && restoreFocus.current) {
+            restoreFocus.current = false
+            button.focus()
+          }
+        }}
+        disabled={locked}
+        onClick={() => (dirty ? confirm(true) : disable())}
+      >
+        停用
+      </button>
+    )
+  return (
+    <div role="group" aria-label="停用面板" className="disablePanel">
+      <span>停用会丢弃本窗口中此面板未保存的更改。</span>
+      <div className="actions">
+        <button
+          autoFocus
+          disabled={locked}
+          onClick={() => {
+            restoreFocus.current = true
+            confirm(false)
+          }}
+        >
+          取消
+        </button>
+        <button disabled={locked} className="error" onClick={disable}>
+          确认停用
+        </button>
+        <button disabled={locked} className="primary" onClick={open}>
+          返回编辑
+        </button>
+      </div>
+    </div>
   )
 }
 

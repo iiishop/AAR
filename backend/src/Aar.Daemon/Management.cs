@@ -11,7 +11,8 @@ internal sealed partial class Management(HostPaths paths, HostStore store, IPlug
     static readonly ConsolePort[] Ports = [
         new(PanelPort, "input"), new("Manager.UI.SettingsPage", "input"),
         new(Query, "output"), new(Command, "output"),
-        new("Host.Status.Query", "output"), new("Host.Status.Command", "output")
+        new("Host.Status.Query", "output"), new("Host.Status.Command", "output"),
+        new("Host.Plugins.Query", "output"), new("Host.Plugins.Command", "output")
     ];
 
     readonly object gate = new();
