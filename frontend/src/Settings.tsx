@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { Network, RefreshCw } from 'lucide-react'
+import { AlertTriangle, Network, RefreshCw } from 'lucide-react'
 import { Rejection, type SettingsResult, type SettingsValues as Values } from './api'
 import { edit, reason, live, type Graph, type Contribution } from './graph'
-import { reconcile, type Snapshot, type Edit } from './settingsMerge'
+import { reconcile, same, type Snapshot, type Edit } from './settingsMerge'
 import type { Host } from './useHost'
 
 function snapshot(result: SettingsResult, item: Contribution) {
@@ -59,6 +59,7 @@ export function Settings({
     write = connected(graph, target, 'command')
   const [remote, setRemote] = useState<Snapshot>()
   const [message, setMessage] = useState('')
+  const [review, setReview] = useState<string>()
   const [saving, setSaving] = useState(false)
   const [retry, setRetry] = useState(0)
   const controller = useRef<AbortController | null>(null)
@@ -72,6 +73,7 @@ export function Settings({
     setDraft(next)
   }
   function apply(current: Snapshot, local = latest.current) {
+    setReview(undefined)
     const next = local && reconcile(fields, local, current).edit
     setRemote(current)
     update(next)
@@ -157,8 +159,11 @@ export function Settings({
   }
 
   async function save() {
-    if (!draft || !remote || pending.current || conflicts.size || host.stale || host.busy || !write)
+    if (conflicts.size) {
+      document.getElementById(target + '/' + [...conflicts][0] + '-marker')?.focus()
       return
+    }
+    if (!draft || !remote || pending.current || host.stale || host.busy || !write) return
     const signal = controller.current!.signal
     const initial = draft
     const normalized = reconcile(fields, draft, remote).edit
@@ -311,12 +316,26 @@ export function Settings({
               id = target + '/' + key
             const value = Object.hasOwn(values, key) ? values[key] : ''
             const disputed = conflicts.has(key)
+            const changed = !same(f, value, remote.values[key])
+            const expanded = disputed && review === key
+            const description = expanded ? id + '-conflict' : disputed ? id + '-marker' : undefined
             const change = (v: string | boolean) => {
               setMessage('')
+              const next = { ...values, [key]: v }
+              const matchesRemote = same(f, v, remote.values[key])
+              if (matchesRemote && review === key) setReview(undefined)
+              if (
+                !pending.current &&
+                fields.every((field) => same(field, next[field.key], remote.values[field.key]))
+              ) {
+                update()
+                return
+              }
+              const base = draft?.base ?? remote.values
               update({
-                base: draft?.base ?? remote.values,
+                base: disputed && matchesRemote ? { ...base, [key]: remote.values[key] } : base,
                 settingsRevision: remote.settingsRevision,
-                values: { ...values, [key]: v },
+                values: next,
               })
             }
             const choose = (mine: boolean) => {
@@ -331,17 +350,43 @@ export function Settings({
               document.getElementById(id)?.focus()
             }
             return (
-              <div className="settingField" key={key}>
-                <label htmlFor={id}>
-                  {f.label}
-                  {f.required === false ? '（选填）' : ''}
-                </label>
+              <div
+                className="settingField"
+                key={key}
+                onKeyDown={(e) => {
+                  if (expanded && e.key === 'Escape') {
+                    setReview(undefined)
+                    document.getElementById(id + '-marker')?.focus()
+                  }
+                }}
+              >
+                <div className="fieldName">
+                  <label htmlFor={id}>
+                    {f.label}
+                    {f.required === false ? '（选填）' : ''}
+                  </label>
+                  {disputed ? (
+                    <button
+                      type="button"
+                      className="conflictMarker"
+                      id={id + '-marker'}
+                      aria-label={f.label + '的冲突'}
+                      aria-expanded={expanded}
+                      aria-controls={expanded ? id + '-conflict' : undefined}
+                      onClick={() => setReview(expanded ? undefined : key)}
+                    >
+                      <AlertTriangle aria-hidden="true" />
+                    </button>
+                  ) : changed ? (
+                    <span className="editDot" role="img" aria-label="已修改" />
+                  ) : null}
+                </div>
                 <div>
                   {f.type === 'boolean' ? (
                     <select
                       id={id}
                       aria-invalid={disputed}
-                      aria-describedby={disputed ? id + '-conflict' : undefined}
+                      aria-describedby={description}
                       disabled={!write}
                       value={String(value)}
                       onChange={(e) => change(e.target.value === '' ? '' : e.target.value === 'true')}
@@ -354,15 +399,15 @@ export function Settings({
                     <input
                       id={id}
                       aria-invalid={disputed}
-                      aria-describedby={disputed ? id + '-conflict' : undefined}
+                      aria-describedby={description}
                       disabled={!write}
                       maxLength={f.type === 'text' ? (f.maxLength ?? 256) : undefined}
                       value={String(value)}
                       onChange={(e) => change(e.target.value)}
                     />
                   )}
-                  {disputed && (
-                    <div className="fieldChoice" id={id + '-conflict'} role="alert">
+                  {expanded && (
+                    <div className="fieldChoice" id={id + '-conflict'}>
                       <span>
                         另一窗口 <b>{display(remote.values[key])}</b>
                       </span>
@@ -382,6 +427,15 @@ export function Settings({
           })}
         <div className="line settingSave">
           <span role="status" className={!draft ? 'idle' : ''}>
+            {conflicts.size > 0 && (
+              <span className="srOnly">
+                待处理冲突：
+                {fields
+                  .filter((f) => conflicts.has(f.key))
+                  .map((f) => f.label)
+                  .join('、')}
+              </span>
+            )}
             {message || (draft ? '未保存' : '')}
           </span>
           <button

@@ -264,6 +264,7 @@ it('serializes settings commands, keeps the 409 draft and clears protected field
   const save = screen.getByText('保存设置')
   fireEvent.click(save)
   fireEvent.click(save)
+  fireEvent.click(await screen.findByRole('button', { name: '内容的冲突' }))
   await screen.findByText('其他窗口')
   expect(writes).toBe(1)
   screen.getByDisplayValue('未保存')
@@ -382,6 +383,7 @@ it.each(['panel 409', 'ports/console', 'plugins/graph'])(
     remote = '另一个窗口'
     fireEvent.click(screen.getByText('刷新状态'))
     await openSettings()
+    fireEvent.click(await screen.findByRole('button', { name: '内容的冲突' }))
     await screen.findByText('另一个窗口')
     screen.getByDisplayValue('本地')
     fireEvent.click(screen.getByText('保留我的值'))
@@ -523,7 +525,18 @@ it.each(['same field', 'different fields', 'accept host'])(
       ),
     )
     if (same) {
+      const marker = await screen.findByRole('button', { name: '内容的冲突' })
+      expect(screen.queryByText('先到达')).toBeNull()
+      expect(screen.queryByText('采用另一值')).toBeNull()
+      expect(screen.queryByRole('button', { name: '数量的冲突' })).toBeNull()
+      fireEvent.keyDown(screen.getByLabelText('内容'), { key: 's', ctrlKey: true })
+      expect(document.activeElement).toBe(marker)
+      fireEvent.click(marker)
       await screen.findByText('先到达')
+      fireEvent.keyDown(screen.getByText('采用另一值'), { key: 'Escape' })
+      expect(screen.queryByText('先到达')).toBeNull()
+      expect(document.activeElement).toBe(marker)
+      fireEvent.click(marker)
       screen.getByDisplayValue(local)
       expect(screen.queryByText(/已保存 · 已回读/)).toBeNull()
       expect((screen.getByText('保存设置') as HTMLButtonElement).disabled).toBe(true)
@@ -627,8 +640,12 @@ it('separates mixed contributions, preserves each draft and invalidates only the
   expect(document.querySelector('header nav')!.textContent).toContain('概览')
   expect(document.querySelector('header nav')!.textContent).not.toMatch(/统计|笔记/)
   fireEvent.change(screen.getByLabelText('内容'), { target: { value: '草稿甲' } })
-  fireEvent.click(screen.getByRole('link', { name: '统计' }))
-  fireEvent.change(await screen.findByDisplayValue(''), { target: { value: '草稿乙' } })
+  const next = screen.getByRole('link', { name: '统计' })
+  next.focus()
+  fireEvent.click(next)
+  const secondField = await screen.findByDisplayValue('')
+  expect(document.activeElement === next).toBe(true)
+  fireEvent.change(secondField, { target: { value: '草稿乙' } })
   fireEvent.click(screen.getByRole('link', { name: '笔记' }))
   await screen.findByDisplayValue('草稿甲')
   ports.contributions.shift()
@@ -665,6 +682,7 @@ it('keeps new keystrokes during save and never sends them with the previous inte
   fireEvent.keyDown(input, { key: 's', ctrlKey: true })
   await act(async () => finish(Response.json({ status: 'saved', settingsRevision: 1 })))
   await screen.findByText('未保存')
+  expect(screen.getAllByRole('img', { name: '已修改' })).toHaveLength(1)
   expect(input.value).toBe('已提交后续')
   expect(document.activeElement).toBe(input)
   expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([
@@ -771,3 +789,17 @@ it.each(['schema', 'digest', 'command', 'subject'])(
     location.hash = ''
   },
 )
+
+it('marks only changed fields and clears a reverted draft without saving', async () => {
+  settings(async () =>
+    Response.json({ status: 'ok', values: { text: '原值' }, settingsRevision: 1 }),
+  )
+  await openSettings()
+  const input = await screen.findByDisplayValue('原值')
+  fireEvent.change(input, { target: { value: '修改' } })
+  screen.getByRole('img', { name: '已修改' })
+  expect(document.querySelector('.conflictMarker')).toBeNull()
+  fireEvent.change(input, { target: { value: '原值' } })
+  expect(document.querySelector('.editDot, [data-dirty=true]')).toBeNull()
+  location.hash = ''
+})

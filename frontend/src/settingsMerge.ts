@@ -4,7 +4,7 @@ import type { Field } from './graph'
 export type Snapshot = { values: Values; settingsRevision: number }
 export type Edit = Snapshot & { base: Values }
 
-function same(field: Field, a: Values[string], b: Values[string]) {
+export function same(field: Field, a: Values[string], b: Values[string]) {
   const normalize = (value: Values[string]) =>
     field.type === 'integer' && /^-?\d+$/.test(String(value)) ? Number(value) : (value ?? '')
   return normalize(a) === normalize(b)

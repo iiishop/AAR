@@ -242,7 +242,8 @@ function Shell({ host }: { host: Host }) {
           graph={g}
           items={items}
           host={host}
-          current={checking && current?.contract === setting ? undefined : current}
+          current={current}
+          checking={checking}
           focus={focus}
           open={open}
           inspect={(id) => {
@@ -261,6 +262,7 @@ function Workspace({
   graph,
   items,
   current,
+  checking,
   focus,
   open,
   inspect,
@@ -270,6 +272,7 @@ function Workspace({
   graph?: Graph | null
   items: Contribution[]
   current?: Contribution
+  checking: boolean
   focus?: string
   open: (id: string) => void
   inspect: (id: string) => void
@@ -377,7 +380,7 @@ function Workspace({
                   </a>
                 ))}
             </section>
-            {editor(current, graph)}
+            {!checking && editor(current, graph)}
           </div>
         </main>
       )}
