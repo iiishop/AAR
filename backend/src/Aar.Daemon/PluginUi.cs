@@ -44,7 +44,7 @@ internal sealed partial class PluginHost
         lock (gate)
         {
             Refresh();
-            return store.Plugins((id, state) =>
+            return WithAssembly((id, state) =>
             {
                 var graph = new AssemblyGraph(packages, state, loaded, []);
                 if (!graph.Ports.TryGetValue(body.Target, out var endpoint) || endpoint.Port.Bundle() is not { } bundle)
@@ -104,8 +104,8 @@ internal sealed partial class PluginHost
         }
     }
 
-    IResult WithUi(string token, AdminSessions.Session? owner,
-        Func<UiLaunch, AssemblyGraph, AssemblyState, IResult> run)
+    T WithUi<T>(string token, AdminSessions.Session? owner,
+        Func<UiLaunch, AssemblyGraph, AssemblyState, T> run) where T : class
     {
         lock (gate)
         {
@@ -116,7 +116,7 @@ internal sealed partial class PluginHost
                 store.UiLaunches.TryRemove(token, out _);
                 throw;
             }
-            return (IResult)store.Plugins((id, state) =>
+            return (T)WithAssembly((id, state) =>
             {
                 var launch = LookupUi(token, owner);
                 var graph = new AssemblyGraph(packages, state, loaded, []);
@@ -130,19 +130,23 @@ internal sealed partial class PluginHost
         }
     }
 
-    public IResult CallUi(UiCallRequest body, HttpContext context) =>
-        WithUi(body.LaunchToken, AdminSessions.Current(context), (launch, graph, state) =>
+    public async Task<IResult> CallUi(UiCallRequest body, HttpContext context)
+    {
+        var dispatch = WithUi(body.LaunchToken, AdminSessions.Current(context), (launch, graph, state) =>
         {
             var key = body.TargetPort ?? launch.Target;
             if (body.Contract is not ("Host.Management.Query" or "Host.Management.Command") ||
                 !graph.Ports.TryGetValue(key, out var target) || target.Plugin != launch.Plugin)
                 throw new HostError(403, "permission");
-            if (body.Contract == "Host.Management.Command" && body.ExpectedSettingsRevision == null)
+            if (target.Port.Page != null && body.Contract == "Host.Management.Command" && body.ExpectedSettingsRevision == null)
                 throw new HostError(400, "invalid_request");
-            var response = DispatchBound(graph, state, body.Contract, new(key, body.Operation, body.Payload,
-                body.ExpectedSubjectId, body.ExpectedRevision, body.ChangeId, body.ExpectedSettingsRevision));
-            return Results.Json(response.Body, statusCode: response.Status);
+            return DispatchBound(graph, state, body.Contract, new(key, body.Operation, body.Payload,
+                body.ExpectedSubjectId, body.ExpectedRevision, body.ChangeId, body.ExpectedSettingsRevision),
+                context.RequestAborted);
         });
+        var response = await dispatch();
+        return Results.Json(response.Body, statusCode: response.Status);
+    }
 
     public IResult AssetUi(string launchToken, string? assetPath, HttpContext context) =>
         WithUi(launchToken, null, (launch, _, _) => UiAssets.Serve(context, launchToken, launch, assetPath ?? ""));

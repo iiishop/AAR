@@ -1,13 +1,12 @@
 using Aar.Contracts;
 using Aar.PluginSdk;
-
-using System.Runtime.Loader;
 using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace Aar.Daemon;
 
-internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPluginCatalogProvider, IHostPortDispatcher
+internal sealed partial class PluginHost(HostPaths paths, HostStore store, ILogger<PluginHost>? logger = null)
+    : IPluginCatalogProvider, IHostPortDispatcher
 {
     readonly object gate = new();
     readonly Dictionary<string, Loaded> loaded = [];
@@ -22,6 +21,54 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
             try { Refresh(true); }
             catch (HostError) { /* host recovery stays available */ }
         }
+        // A failed initializer can enqueue another reconciliation.
+        while (true)
+        {
+            Task pending;
+            lock (gate) pending = lifecycle;
+            pending.GetAwaiter().GetResult();
+            lock (gate) if (pending == lifecycle) break;
+        }
+    }
+
+    public HostConfiguration SetMode(Mode mode)
+    {
+        lock (gate)
+        {
+            var result = store.Publish("mode", mode, current => current with { SafeMode = mode.Enabled });
+            if (store.RequireHealthy().SafeMode) SuspendAll();
+            return result;
+        }
+    }
+
+    public string Rebuild()
+    {
+        lock (gate)
+        {
+            var backup = store.Rebuild();
+            SuspendAll();
+            return backup;
+        }
+    }
+
+    void SuspendAll()
+    {
+        PublishRuntime(null);
+        loaded.Clear();
+        subject = null;
+    }
+
+    // Called under gate. A failed authority read invalidates every route, even when
+    // the caller only requested the graph. Handler faults and rejected edits do not.
+    object WithAssembly(Func<Guid, AssemblyState, object> apply, PluginEdit? edit = null, bool preview = false)
+    {
+        try { return store.Plugins(apply, edit, preview); }
+        catch (HostError error) when (error.Message is "assembly_corrupt" or "config_corrupt" or "safe_mode"
+            or "storage_corrupt" or "storage_readonly" or "storage_unavailable")
+        {
+            PublishRuntime(null);
+            throw;
+        }
     }
 
     static string Inventory(Packages found) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
@@ -29,13 +76,14 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
     void Refresh(bool startup = false)
     {
         var found = Packages.Scan(paths.Plugins);
+        // Keep observed package loss sticky across storage failure and repair.
+        foreach (var pair in loaded.ToArray())
+            if (!found.Found.Any(p => p.Id == pair.Key && !found.Conflict(p) && p.Digest == pair.Value.Digest))
+                loaded[pair.Key] = pair.Value with { Suspended = true };
         var inventory = Inventory(found);
-        store.Plugins((id, state) =>
+        var committed = (AssemblyGraph)WithAssembly((id, state) =>
         {
-            if (subject != id) { loaded.Clear(); subject = id; }
-            foreach (var pair in loaded.ToArray())
-                if (!found.Found.Any(p => p.Id == pair.Key && !found.Conflict(p) && p.Digest == pair.Value.Digest))
-                    loaded[pair.Key] = pair.Value with { Suspended = true };
+            if (subject != id) { SuspendAll(); subject = id; }
             if (!state.Bootstrapped)
             {
                 foreach (var p in found.Found.Where(p => Packages.Preinstalled(p) && !found.Conflict(p)))
@@ -62,9 +110,10 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
             }
             var current = new AssemblyGraph(found, state, loaded, []);
             PruneUi(id, state, current);
-            return true;
+            return current;
         });
         packages = found;
+        PublishRuntime(committed);
     }
 
     void Load(Package package, Installation install)
@@ -72,9 +121,9 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
         var parts = new Dictionary<string, IPluginPart>();
         try
         {
-            var current = Packages.Read(Path.Combine(paths.Plugins, package.RelativePath), package.RelativePath, out var bytes);
+            var current = Packages.Read(Path.Combine(paths.Plugins, package.RelativePath), package.RelativePath, out var bytes, out var files);
             if (current.Digest != install.TrustedDigest || bytes == null) return;
-            var context = new AssemblyLoadContext(package.Id);
+            var context = new PluginLoadContext(package.Id, files);
             var assembly = context.LoadFromStream(new MemoryStream(bytes));
             var type = assembly.GetExportedTypes().Single(t => typeof(IPlugin).IsAssignableFrom(t) && !t.IsAbstract);
             var plugin = (IPlugin)Activator.CreateInstance(type)!;
@@ -100,7 +149,7 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
         lock (gate)
         {
             Refresh();
-            return (Catalog)store.Plugins((id, state) =>
+            return (Catalog)WithAssembly((id, state) =>
             {
                 var graph = new AssemblyGraph(packages, state, loaded, []);
                 return new Catalog(graph.Contributions.Select(p => new Contribution(p.Key, p.Port.Contract,
@@ -116,7 +165,7 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
     public object Graph()
     {
         lock (gate)
-            return store.Plugins((id, state) => new AssemblyGraph(packages, state, loaded, []).Snapshot(id));
+            return WithAssembly((id, state) => new AssemblyGraph(packages, state, loaded, []).Snapshot(id));
     }
 
     public object Edit(PluginEdit edit, bool preview)
@@ -125,7 +174,8 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
         {
             Refresh();
             List<string> suspend = [];
-            var result = store.Plugins((id, state) =>
+            AssemblyGraph? committed = null;
+            var result = WithAssembly((id, state) =>
             {
                 var upload = edit.Actions.FirstOrDefault(a => a.StageId != null);
                 var proposed = upload == null ? packages : InstallStage(edit, upload);
@@ -212,7 +262,8 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
                     foreach (var part in p.Manifest.Parts.Where(part => !i.Disabled.Contains(part.Id)))
                         activatedOwners.Add(key + "/" + part.Id);
                 }
-                var snapshot = new AssemblyGraph(proposed, state, next, requested, activatedOwners).Snapshot(id);
+                committed = new AssemblyGraph(proposed, state, next, requested, activatedOwners);
+                var snapshot = committed.Snapshot(id);
                 if (upload != null && !preview)
                 {
                     state.Inventory = Inventory(proposed);
@@ -223,7 +274,12 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
                 }
                 return snapshot;
             }, edit, preview);
-            if (!preview) foreach (var key in suspend) if (loaded.TryGetValue(key, out var code)) loaded[key] = code with { Suspended = true };
+            if (!preview && committed != null)
+            {
+                foreach (var key in suspend)
+                    if (loaded.TryGetValue(key, out var code)) loaded[key] = code with { Suspended = true };
+                PublishRuntime(committed);
+            }
             return result;
         }
     }

@@ -17,6 +17,7 @@ builder.Services.AddSingleton<AdminSessions>();
 builder.Services.AddSingleton<HostStore>();
 builder.Services.AddSingleton<Management>();
 builder.Services.AddSingleton<PluginHost>();
+builder.Services.AddHostedService<PluginLifecycleHostedService>();
 builder.Services.AddHostedService<PluginWatcher>();
 builder.Services.AddSingleton<IPluginCatalogProvider>(sp => sp.GetRequiredService<PluginHost>());
 builder.Services.AddSingleton<IHostPortDispatcher>(sp => sp.GetRequiredService<PluginHost>());
@@ -68,7 +69,7 @@ app.MapPost("/api/host/config", (Save save) =>
     store.Publish("save", save, current => current with { Credentials = save.Credentials }));
 app.MapPost("/api/host/safe-mode", (Mode mode) =>
 {
-    var config = store.Publish("mode", mode, current => current with { SafeMode = mode.Enabled });
+    var config = plugins.SetMode(mode);
     host.Refresh();
     return config;
 });
