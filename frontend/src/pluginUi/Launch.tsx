@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Rejection } from '../api'
 import type { Contribution } from '../graph'
 import type { Host } from '../useHost'
-import type { AarPluginUiContext, Command, Query } from './contract'
+import type { AarPluginUiContext, Command, Query, SettingsCommand, SettingsQuery } from './contract'
 
 type Ticket = Pick<AarPluginUiContext, 'target' | 'kind'> & {
   digest: string
@@ -11,9 +11,14 @@ type Ticket = Pick<AarPluginUiContext, 'target' | 'kind'> & {
   launchToken: string
   entryUrl: string
 }
+type CallArgs =
+  | [contract: 'Host.Management.Query', params: Query, signal: AbortSignal]
+  | [contract: 'Host.Management.Command', params: Command, signal: AbortSignal]
+  // useSettings calls the current page directly without a port contract.
+  | [params: SettingsQuery | SettingsCommand, signal: AbortSignal]
 export type Launch = {
   ticket: Ticket
-  call: <T>(params: Query | Command, signal: AbortSignal) => Promise<T>
+  call: <T>(...args: CallArgs) => Promise<T>
   fail: () => void
 }
 
@@ -120,8 +125,15 @@ function Session({
       </aside>
     )
   if (!ticket) return <p role="status">正在加载插件界面…</p>
-  async function call<T>(params: Query | Command, signal: AbortSignal) {
-    const write = params.operation === 'save'
+  async function call<T>(...args: CallArgs): Promise<T> {
+    if (args.length === 2) {
+      const [params, signal] = args
+      return 'expectedSettingsRevision' in params
+        ? call<T>('Host.Management.Command', params, signal)
+        : call<T>('Host.Management.Query', params, signal)
+    }
+    const [contract, params, signal] = args
+    const serializeWrite = contract === 'Host.Management.Command' && params.operation === 'save'
     try {
       return await host.call<T>(
         'ports/ui-call',
@@ -129,9 +141,9 @@ function Session({
         {
           ...params,
           launchToken: ticket!.launchToken,
-          contract: write ? 'Host.Management.Command' : 'Host.Management.Query',
+          contract,
         },
-        write,
+        serializeWrite,
       )
     } catch (error) {
       if (!signal.aborted && error instanceof Rejection && error.message === 'ui_launch_invalid')
