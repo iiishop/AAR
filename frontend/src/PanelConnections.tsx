@@ -21,15 +21,18 @@ export function disconnected(graph: Graph, pkg: Package, panelId: string) {
 export function Reconnect({
   host,
   graph,
+  target,
   link,
 }: {
   host: Host
   graph: Graph
+  target: string
   link: Link & { port: Port }
 }) {
   const { from, to, port } = link
   const [confirming, confirm] = useState(false)
   const [error, setError] = useState('')
+  const restoreFocus = useRef(false)
   const locked = useRef(false)
   const disabled = host.busy || host.stale
   const label = portDisplay(port.contract).short
@@ -52,26 +55,44 @@ export function Reconnect({
     }
   }
   return (
-    <div>
+    <div className={confirming ? 'reconnect' : undefined}>
       {confirming ? (
-        <aside>
-          <b>{label}</b> · {purpose(port)}
-          <p>
-            <code>
-              {from} → {to}
-            </code>
-          </p>
+        <div role="group" aria-label={label + ' · ' + target}>
+          <b>宿主 → {target}</b> · {label}
+          <div>{purpose(port)}</div>
           <div className="actions">
-            <button disabled={host.busy} onClick={() => confirm(false)}>
+            <details className="portDetails">
+              <summary>端口路径</summary>
+              <code>
+                {from} → {to}
+              </code>
+            </details>
+            <button
+              autoFocus
+              disabled={host.busy}
+              onClick={() => {
+                restoreFocus.current = true
+                confirm(false)
+              }}
+            >
               取消
             </button>
             <button disabled={disabled} className="primary" onClick={apply}>
               确认重连
             </button>
           </div>
-        </aside>
+        </div>
       ) : (
-        <button disabled={disabled} onClick={() => confirm(true)}>
+        <button
+          ref={(button) => {
+            if (button && restoreFocus.current) {
+              restoreFocus.current = false
+              button.focus()
+            }
+          }}
+          disabled={disabled}
+          onClick={() => confirm(true)}
+        >
           重新连接 · {label}
         </button>
       )}

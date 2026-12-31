@@ -1484,8 +1484,19 @@ it('confirms only the selected detached host input at the displayed graph revisi
   }
   const reconnect = await screen.findByText('重新连接 · 读取插件图')
   expect(screen.queryByText('重新连接 · 管理插件')).toBeNull()
+  const row = reconnect.closest('article')!
+  expect(row.textContent).toContain('读取断开 · 不可用')
+  expect(row.textContent).not.toContain(query.to)
   fireEvent.click(reconnect)
+  expect(row.querySelector('aside')).toBeNull()
+  expect(row.textContent).toContain('宿主 → 测试画布')
+  expect(row.textContent).toContain('读取插件目录、授权、连接和布局')
+  const details = row.querySelector('details')!
+  expect(details.open).toBe(false)
+  expect(details.textContent).toContain(query.from + ' → ' + query.to)
+  expect(row.textContent!.split(query.to)).toHaveLength(2)
   fireEvent.click(screen.getByText('取消'))
+  expect(document.activeElement).toBe(screen.getByText('重新连接 · 读取插件图'))
   expect(post).not.toHaveBeenCalled()
   fireEvent.click(screen.getByText('重新连接 · 读取插件图'))
   const apply = screen.getByText('确认重连')
@@ -1508,4 +1519,66 @@ it('offers the real folder chooser next to the empty panel message', async () =>
   const empty = await screen.findByText('未发现面板')
   expect(empty.closest('section')!.contains(screen.getByText('选择文件夹'))).toBe(true)
   expect(screen.queryByText('拖入插件文件夹')).toBeNull()
+})
+
+it('shows a single read-only state and management scope before reconnecting an active panel', async () => {
+  const post = vi.fn()
+  const data = mount(post)
+  const link = { from: 'host.console/main/manage', to: 'demo/main/manage' }
+  data['plugins/graph'] = {
+    subjectId: 'subject',
+    revision: 4,
+    console: { pluginId: 'host.console', parts: [] },
+    bindings: [],
+    gaps: [],
+    compatibility: [{ ...link, reason: 'detached' }],
+    packages: [
+      {
+        enabled: true,
+        trusted: true,
+        grants: ['write'],
+        digest: '1',
+        manifest: {
+          pluginId: 'demo',
+          parts: [
+            {
+              id: 'main',
+              ports: [
+                {
+                  id: 'manage',
+                  direction: 'input',
+                  contract: 'Host.Plugins.Command',
+                  permission: 'write',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+  }
+  data['host/panels'] = {
+    revision: 1,
+    panels: [
+      {
+        ...panel,
+        panelId: 'demo/main/ui',
+        pluginId: 'demo',
+        enabled: true,
+        active: true,
+        fault: null,
+      },
+    ],
+  }
+  const reconnect = await screen.findByText('重新连接 · 管理插件')
+  const row = reconnect.closest('article')!
+  expect(row.textContent).toContain('管理断开 · 只读')
+  expect(row.textContent).not.toContain('已加载')
+  fireEvent.click(reconnect)
+  expect(row.querySelector('aside')).toBeNull()
+  expect(row.textContent).toContain('宿主 → 测试画布')
+  expect(row.textContent).toContain('修改连接与布局、启停插件、撤权和卸载')
+  expect(row.querySelector('details')?.open).toBe(false)
+  fireEvent.click(screen.getByText('取消'))
+  expect(post).not.toHaveBeenCalled()
 })

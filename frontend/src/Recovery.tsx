@@ -110,6 +110,16 @@ export function Recovery({
                       const needsLink = links.some(({ to }) =>
                         graph?.gaps.some((g) => g.port === to),
                       )
+                      const readMissing = links.some(
+                        ({ port, to }) =>
+                          port.contract === 'Host.Plugins.Query' &&
+                          graph?.gaps.some((g) => g.port === to),
+                      )
+                      const manageMissing = links.some(
+                        ({ port, to }) =>
+                          port.contract === 'Host.Plugins.Command' &&
+                          !graph?.bindings.some((l) => l.to === to),
+                      )
                       const verify = ['permission', 'untrusted', 'not_installed'].includes(
                         panel.reason ?? '',
                       )
@@ -117,11 +127,26 @@ export function Recovery({
                       return (
                         <article key={panel.panelId}>
                           <div className="line">
-                            <b>{panel.label}</b>
+                            <div className="panelName">
+                              <b>{panel.label}</b>
+                              <Info title="面板标识" trigger={<InfoIcon />}>
+                                <code>{panel.panelId}</code>
+                              </Info>
+                            </div>
                             {panel.fault ? (
                               <strong className="error">
                                 <TriangleAlert />
                                 加载失败
+                              </strong>
+                            ) : panel.enabled && !panel.active && readMissing ? (
+                              <strong className="why">
+                                <Unplug />
+                                读取断开 · 不可用
+                              </strong>
+                            ) : panel.active && manageMissing ? (
+                              <strong className="why">
+                                <Unplug />
+                                管理断开 · 只读
                               </strong>
                             ) : panel.active ? (
                               <strong className="ok">
@@ -135,9 +160,6 @@ export function Recovery({
                               </strong>
                             )}
                           </div>
-                          <Info title="面板标识">
-                            <code>{panel.panelId}</code>
-                          </Info>
                           {!panel.active && panel.reason && !needsLink && (
                             <p>
                               {reason(panel.reason)}
@@ -151,11 +173,18 @@ export function Recovery({
                               .filter((x) => x.manifest.pluginId === panel.pluginId)
                               .map((x) => <code key={x.relativePath}>{x.relativePath}</code>)}
                           {graph?.gaps
-                            .filter((g) => g.port.startsWith(panel.pluginId + '/'))
+                            .filter(
+                              (g) =>
+                                g.port.startsWith(panel.pluginId + '/') &&
+                                !links.some((link) => link.to === g.port),
+                            )
                             .map((g) => (
-                              <aside key={g.port}>
-                                {g.port} 缺 {g.missing} · {reason(g.reason)}
-                              </aside>
+                              <details key={g.port} className="portDetails">
+                                <summary>
+                                  缺 {g.missing} 条连接 · {reason(g.reason)}
+                                </summary>
+                                <code>{g.port}</code>
+                              </details>
                             ))}
                           {panel.fault && <p className="error">{panel.fault}</p>}
                           <div className="actions">
@@ -170,6 +199,7 @@ export function Recovery({
                                   ])}
                                   graph={graph}
                                   host={host}
+                                  target={panel.label}
                                   link={link}
                                 />
                               ))}

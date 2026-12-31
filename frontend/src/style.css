@@ -1022,3 +1022,33 @@ nav a.atRisk {
     animation: warning 220ms 510ms both;
   }
 }
+
+#panels .panelName {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+#panels .panelName button {
+  padding: 6px;
+  color: var(--muted);
+}
+#panels .reconnect {
+  flex-basis: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#panels .reconnect .actions {
+  margin-top: 8px;
+}
+#panels .portDetails {
+  margin-right: auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#panels .portDetails summary {
+  color: var(--accent);
+  cursor: pointer;
+  padding: 6px 0;
+  width: fit-content;
+}
