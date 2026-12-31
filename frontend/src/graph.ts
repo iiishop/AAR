@@ -1,3 +1,4 @@
+import type { UiBundle } from './pluginUi/contract'
 export type Field = {
   key: string
   label: string
@@ -12,8 +13,8 @@ export type Contribution = {
   fault?: string
   renderer?: string
   pluginId: string
-  panel?: { description?: string; sections?: { title: string; text: string }[] }
-  page?: { fields: Field[]; title: string }
+  panel?: { ui?: UiBundle; description?: string; sections?: { title: string; text: string }[] }
+  page?: { ui?: UiBundle; fields: Field[]; title: string }
 }
 export type Port = {
   id: string
@@ -26,8 +27,8 @@ export type Port = {
   min: number
   max: number | null
   autoConnect: boolean
-  panel?: { title: string }
-  page?: { title: string }
+  panel?: { title: string; ui?: UiBundle }
+  page?: { title: string; ui?: UiBundle }
 }
 export type Part = { id: string; optional: boolean; ports: Port[] }
 export type Manifest = {

@@ -4,7 +4,10 @@ import { LogOut, ShieldCheck, Settings2, SlidersHorizontal } from 'lucide-react'
 import { Brand } from './Brand'
 import { Recovery } from './Recovery'
 import { useHost, type Access, type Host } from './useHost'
-import { Settings, connected, pagePackage, type Draft } from './Settings'
+import { Settings } from './Settings'
+import { connected, pagePackage, type Draft } from './useSettings'
+import { Frame } from './pluginUi/Frame'
+import { PluginLaunch } from './pluginUi/Launch'
 import { useLayout } from './Layout'
 import { setting, type Contribution, type Graph } from './graph'
 
@@ -217,7 +220,8 @@ function Shell({ host }: { host: Host }) {
           </button>
         </div>
       )}
-      {showHost || (!!current && !g && rank(current) !== 2) ? (
+      {showHost ||
+      (!!current && !g && (rank(current) !== 2 || current.renderer === 'plugin-ui')) ? (
         <Recovery title={current?.label ?? '宿主恢复'} host={host} open={open} />
       ) : !current && route === '#settings' ? (
         <main className="wrap settingsHome">
@@ -230,10 +234,14 @@ function Shell({ host }: { host: Host }) {
         </main>
       ) : !current ? (
         <main className="wrap">
-          <h1 className="heading">此设置页已不可用</h1>
+          <h1 className="heading">
+            {host.view?.panels?.some((p) => href(p.panelId) === route)
+              ? '此面板已不可用'
+              : '此设置页已不可用'}
+          </h1>
           <p>入口可能已断开、停用或撤权。请检查插件连接或打开宿主恢复。</p>
         </main>
-      ) : rank(current) === 2 ? (
+      ) : rank(current) === 2 && current.renderer !== 'plugin-ui' ? (
         <Panel item={current} />
       ) : null}
       {host.view && (
@@ -347,6 +355,29 @@ function Workspace({
             />
           </Suspense>
         </Boundary>
+      )}
+      {graph && current?.renderer === 'plugin-ui' && !checking && (
+        <main className="wrap">
+          <h1 className="heading">{current.label}</h1>
+          <Boundary key={current.id}>
+            <PluginLaunch host={host} item={current}>
+              {(launch) => (
+                <Frame
+                  launch={launch}
+                  inspect={() => inspect(current.pluginId)}
+                  context={{
+                    target: current.id,
+                    pluginId: current.pluginId,
+                    label: current.label,
+                    kind: 'panel',
+                    subjectId: graph.subjectId,
+                    revision: graph.revision,
+                  }}
+                />
+              )}
+            </PluginLaunch>
+          </Boundary>
+        </main>
       )}
       {[...drafts.keys()].map((id) => (
         <span hidden data-dirty key={id} />
