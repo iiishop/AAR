@@ -1,5 +1,10 @@
 <Solution>
+  <Folder Name="/samples/">
+    <Project Path="samples/Reader/Reader.csproj" />
+    <Project Path="samples/Writer/Writer.csproj" />
+  </Folder>
   <Folder Name="/src/">
+    <Project Path="src/Aar.PluginSdk/Aar.PluginSdk.csproj" />
     <Project Path="src/Aar.Contracts/Aar.Contracts.csproj" />
     <Project Path="src/Aar.Daemon/Aar.Daemon.csproj" />
   </Folder>

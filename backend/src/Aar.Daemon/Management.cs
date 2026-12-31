@@ -2,17 +2,6 @@ using Aar.Contracts;
 
 namespace Aar.Daemon;
 
-internal sealed class EmptyCatalog : IPluginCatalogProvider
-{
-    public Catalog Scan(string absolutePath) => new([], []);
-}
-
-internal sealed class UnboundDispatcher : IHostPortDispatcher
-{
-    public Task<PortResponse> DispatchAsync(string contract, PortRequest request, CancellationToken cancellation) =>
-        Task.FromResult(new PortResponse(404, new { error = "port_unbound" }));
-}
-
 internal sealed class Management(HostPaths paths, HostStore store, IPluginCatalogProvider provider,
     IHostPortDispatcher dispatcher)
 {
@@ -28,14 +17,24 @@ internal sealed class Management(HostPaths paths, HostStore store, IPluginCatalo
     Catalog catalog = new([], []);
     bool exists;
 
-    public void Start() => Scan(store.Start());
+    public void Start()
+    {
+        var state = store.Start();
+        if (provider is PluginHost plugins && state.Error == null) plugins.Start();
+        Scan(state);
+    }
+    public void Refresh() { lock (gate) Scan(store.Read()); }
 
     void Scan(State state)
     {
         exists = Directory.Exists(paths.Plugins);
         try
         {
-            catalog = exists ? provider.Scan(paths.Plugins) : new([], []);
+            catalog = exists || provider is PluginHost ? provider.Scan(paths.Plugins) : new([], []);
+        }
+        catch (HostError error)
+        {
+            catalog = new([], [new(error.Message, "Plugin catalog unavailable.", "rescan")]);
         }
         catch (Exception)
         {
@@ -51,8 +50,11 @@ internal sealed class Management(HostPaths paths, HostStore store, IPluginCatalo
         }
         catch (HostError error)
         {
-            catalog = catalog with { Diagnostics = [.. catalog.Diagnostics,
-                new(error.Message, "Could not synchronize panel diagnostics.", "rescan")] };
+            catalog = catalog with
+            {
+                Diagnostics = [.. catalog.Diagnostics,
+                new(error.Message, "Could not synchronize panel diagnostics.", "rescan")]
+            };
         }
     }
 

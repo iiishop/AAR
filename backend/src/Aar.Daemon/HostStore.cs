@@ -19,7 +19,7 @@ internal record Mode(Guid ExpectedSubjectId, long ExpectedRevision, Guid ChangeI
     : Change(ExpectedSubjectId, ExpectedRevision, ChangeId);
 internal record State(Guid? Id, HostConfiguration? Config, string? Error);
 
-internal sealed class HostStore(HostPaths paths)
+internal sealed partial class HostStore(HostPaths paths)
 {
     readonly string path = paths.Database;
     readonly object gate = new();

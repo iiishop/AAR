@@ -1,0 +1,64 @@
+{
+  "pluginId": "sample.reader",
+  "name": "Reader",
+  "version": "1.0.0",
+  "source": "AAR samples",
+  "runtime": "dotnet-assembly",
+  "assembly": "Reader.dll",
+  "permissions": [
+    "use"
+  ],
+  "parts": [
+    {
+      "id": "main",
+      "ports": [
+        {
+          "id": "view",
+          "contract": "Manager.UI.SettingsPage",
+          "interaction": "ui-contribution",
+          "direction": "output",
+          "scope": "local",
+          "permission": "use",
+          "version": "1.0.0",
+          "page": {
+            "title": "Reader",
+            "fields": [
+              {
+                "key": "text",
+                "label": "Text",
+                "type": "text"
+              }
+            ]
+          }
+        },
+        {
+          "id": "read",
+          "contract": "Host.Management.Query",
+          "interaction": "query",
+          "direction": "input",
+          "scope": "local",
+          "permission": "use",
+          "version": "^1.0.0"
+        },
+        {
+          "id": "write",
+          "contract": "Host.Management.Command",
+          "interaction": "command",
+          "direction": "input",
+          "scope": "local",
+          "permission": "use",
+          "version": "^1.0.0"
+        },
+        {
+          "id": "updates",
+          "contract": "Sample.Changed",
+          "interaction": "event",
+          "direction": "input",
+          "scope": "local",
+          "permission": "use",
+          "version": "^1.0.0"
+        }
+      ]
+    }
+  ]
+}
