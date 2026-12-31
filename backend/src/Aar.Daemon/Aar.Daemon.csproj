@@ -8,6 +8,9 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Content Include="../../plugins/official/manager/**/aar-plugin.json" LinkBase="plugins/official/manager" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="../../plugins/official/manager/canvas/aar-plugin.json" LogicalName="official.manager.canvas" />
+    <EmbeddedResource Include="../../plugins/official/manager/status/aar-plugin.json" LogicalName="official.manager.status" />
     <InternalsVisibleTo Include="Aar.Daemon.Tests" />
     <ProjectReference Include="../Aar.PluginSdk/Aar.PluginSdk.csproj" />
     <PackageReference Include="Semver" Version="3.0.0" />

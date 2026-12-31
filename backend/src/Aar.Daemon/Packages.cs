@@ -125,6 +125,24 @@ internal sealed class Packages
             CheckPath(entry);
             Require(files.TryGetValue(entry, out assembly) && assembly.Length > 0, "incomplete_package");
         }
+        return new(relative, manifest, Digest(files));
+    }
+
+    // Only explicitly embedded manifests can establish first-run trust.
+    static readonly Dictionary<string, string> Bundled = new[] { "official.manager.canvas", "official.manager.status" }
+        .ToDictionary(id => id, id =>
+        {
+            using var stream = typeof(Packages).Assembly.GetManifestResourceStream(id)!;
+            var bytes = new byte[stream.Length];
+            stream.ReadExactly(bytes);
+            return Digest(new Dictionary<string, byte[]> { [ManifestName] = bytes });
+        });
+
+    public static bool Preinstalled(Package p) =>
+        p.Manifest.Runtime == "declarative" && Bundled.GetValueOrDefault(p.Id) == p.Digest;
+
+    static string Digest(IEnumerable<KeyValuePair<string, byte[]>> files)
+    {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         foreach (var (key, value) in files)
         {
@@ -132,7 +150,7 @@ internal sealed class Packages
             hash.AppendData([0]);
             hash.AppendData(SHA256.HashData(value));
         }
-        return new(relative, manifest, Convert.ToHexString(hash.GetHashAndReset()));
+        return Convert.ToHexString(hash.GetHashAndReset());
     }
 
     static void Validate(PluginManifest m)
@@ -158,6 +176,16 @@ internal sealed class Packages
                 if (p.Direction == "input") SemVersionRange.ParseNpm(p.Version);
                 else SemVersion.Parse(p.Version, SemVersionStyles.Strict);
                 if (p.Contract == "Manager.UI.SettingsPage" && p.Direction == "output") Require(p.Page != null);
+                if (p.Panel is { } panel)
+                {
+                    static bool Plain(string text, int max) => !string.IsNullOrWhiteSpace(text) && text.Length <= max &&
+                        !text.Any(char.IsControl) && text.IndexOfAny(['<', '>', ':', '\\']) < 0 && !text.Contains("//");
+                    Require(p.Contract == "Manager.UI.Panel" && p.Direction == "output" && p.Interaction == "ui-contribution"
+                        && panel.Renderer is "declarative" or "plugin-canvas" or "host-status"
+                        && Plain(panel.Title, 96) && (panel.Description == null || Plain(panel.Description, 512))
+                        && (panel.Sections == null || panel.Sections.Length <= 16 &&
+                            panel.Sections.All(s => s != null && Plain(s.Title, 96) && Plain(s.Text, 2048))));
+                }
                 if (p.Page is { } page)
                     Require(p.Contract == "Manager.UI.SettingsPage" && !string.IsNullOrWhiteSpace(page.Title)
                         && page.Fields.DistinctBy(f => f.Key).Count() == page.Fields.Length

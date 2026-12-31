@@ -1,0 +1,75 @@
+{
+  "pluginId": "sample.notes",
+  "name": "笔记设置",
+  "version": "1.0.0",
+  "source": "AAR samples",
+  "runtime": "declarative",
+  "permissions": [
+    "use"
+  ],
+  "parts": [
+    {
+      "id": "main",
+      "optional": false,
+      "ports": [
+        {
+          "id": "edit",
+          "contract": "Manager.UI.SettingsPage",
+          "interaction": "ui-contribution",
+          "direction": "output",
+          "scope": "local",
+          "permission": "use",
+          "version": "1.0.0",
+          "page": {
+            "title": "笔记设置",
+            "fields": [
+              {
+                "key": "text",
+                "label": "内容",
+                "type": "text"
+              },
+              {
+                "key": "count",
+                "label": "数量",
+                "type": "integer"
+              },
+              {
+                "key": "enabled",
+                "label": "启用",
+                "type": "boolean"
+              }
+            ]
+          },
+          "autoConnect": false
+        },
+        {
+          "id": "read",
+          "contract": "Host.Management.Query",
+          "interaction": "query",
+          "direction": "input",
+          "scope": "local",
+          "permission": "use",
+          "version": "^1.0.0"
+        },
+        {
+          "id": "write",
+          "contract": "Host.Management.Command",
+          "interaction": "command",
+          "direction": "input",
+          "scope": "local",
+          "permission": "use",
+          "version": "^1.0.0"
+        },
+        {
+          "id": "changed",
+          "contract": "Sample.Changed",
+          "interaction": "event",
+          "direction": "output",
+          "scope": "local",
+          "permission": "use",
+          "version": "1.0.0"
+        }
+      ]
+    }
+  ]
+}

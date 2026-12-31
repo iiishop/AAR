@@ -12,11 +12,13 @@ internal sealed class Installation
     public string[] Grants { get; set; } = [];
     public bool Enabled { get; set; }
     public HashSet<string> Disabled { get; set; } = [];
+    public long DataRevision { get; set; }
     public Dictionary<string, JsonElement> Data { get; set; } = [];
 }
 internal sealed class AssemblyState
 {
     internal Func<PortRequest, Func<PortResponse>, PortResponse> SaveOnce { get; set; } = null!;
+    public bool Bootstrapped { get; set; }
     public long Revision { get; set; }
     public string Inventory { get; set; } = "";
     public Dictionary<string, Installation> Plugins { get; set; } = [];

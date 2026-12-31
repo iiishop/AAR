@@ -302,11 +302,16 @@ public partial class PluginTests : IDisposable
         Assert.Equal("part_unavailable", Node(g, writer)["fault"]!.ToString());
         Assert.Equal("no_data", (await Query(target))["status"]!.ToString());
         await SavePage(source, new { text = "first" });
+        Assert.Equal(1, (await Query(target))["settingsRevision"]!.GetValue<long>());
+        await SavePage(source, new { text = "first" });
+        Assert.Equal(1, (await Query(target))["settingsRevision"]!.GetValue<long>());
+        Assert.Equal(2, (await Query(source))["settingsRevision"]!.GetValue<long>());
         Assert.Equal("first", (await Query(target))["values"]!["text"]!.ToString());
         g = await Post(Commit, Edit(g, new { kind = "disconnect", from = "sample.writer/main/changed", to = "sample.reader/main/updates" }));
         Start();
         await Authenticate();
         await SavePage(source, new { text = "second" });
+        Assert.Equal(1, (await Query(target))["settingsRevision"]!.GetValue<long>());
         Assert.Equal("first", (await Query(target))["values"]!["text"]!.ToString());
         await Post(Commit, Edit(g, new { kind = "disable", pluginId = writer }));
         await Query(source, 403);

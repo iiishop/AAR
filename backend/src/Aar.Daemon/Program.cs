@@ -80,6 +80,8 @@ app.MapGet("/api/ports/console", host.ConsolePorts);
 app.MapPost("/api/ports/query", (PortRequest body, CancellationToken ct) => host.Dispatch(false, body, ct));
 app.MapPost("/api/ports/command", (PortRequest body, CancellationToken ct) => host.Dispatch(true, body, ct));
 
+app.MapGet("/api/canvas/layout", () => store.Layout());
+app.MapPost("/api/canvas/layout", (CanvasEdit edit) => store.Layout(edit));
 app.MapPost("/api/plugins/stage", plugins.Stage);
 app.MapDelete("/api/plugins/stage/{id:guid}", plugins.RemoveStage);
 app.MapGet("/api/plugins/graph", plugins.Graph);

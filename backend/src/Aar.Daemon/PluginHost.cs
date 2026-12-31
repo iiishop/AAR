@@ -18,6 +18,7 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
     {
         lock (gate)
         {
+            CleanStaging();
             try { Refresh(true); }
             catch (HostError) { /* host recovery stays available */ }
         }
@@ -35,6 +36,16 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
             foreach (var pair in loaded.ToArray())
                 if (!found.Found.Any(p => p.Id == pair.Key && !found.Conflict(p) && p.Digest == pair.Value.Digest))
                     loaded[pair.Key] = pair.Value with { Suspended = true };
+            if (!state.Bootstrapped)
+            {
+                foreach (var p in found.Found.Where(p => Packages.Preinstalled(p) && !found.Conflict(p)))
+                    state.Plugins.TryAdd(p.Id, new Installation
+                    {
+                        InstalledDigest = p.Digest, InstalledVersion = p.Manifest.Version,
+                        TrustedDigest = p.Digest, Grants = p.Manifest.Permissions, Enabled = true
+                    });
+                state.Bootstrapped = true;
+            }
             if (startup)
             {
                 var plan = new AssemblyGraph(found, state, loaded, [], planning: true);
@@ -92,8 +103,11 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
             {
                 var graph = new AssemblyGraph(packages, state, loaded, []);
                 return new Catalog(graph.Contributions.Select(p => new Contribution(p.Key, p.Port.Contract,
-                    p.Port.Page?.Title ?? p.Port.Id)).ToArray(), [..packages.Errors,
-                    ..packages.Found.Where(packages.Conflict).Select(p=>new Diagnostic("conflict",p.RelativePath))]);
+                    p.Port.Panel?.Title ?? p.Port.Page?.Title ?? p.Port.Id,
+                    Renderer: p.Port.Panel?.Renderer ?? "declarative", PluginId: p.Plugin,
+                    Panel: p.Port.Panel, Page: p.Port.Page)).ToArray(), [..packages.Errors,
+                    ..packages.Found.Where(packages.Conflict).Select(p=>new Diagnostic("conflict",p.RelativePath))],
+                    RecoveryPanels(graph, state));
             });
         }
     }

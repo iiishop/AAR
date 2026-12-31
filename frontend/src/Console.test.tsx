@@ -189,3 +189,669 @@ it('isolates a draft when refresh finds another subject at the same revision', a
   expect(screen.queryByText('保留草稿并更新基准')).toBeNull()
   await screen.findByText(/主体已变更/)
 })
+
+const page = { title: '笔记', fields: [{ key: 'text', type: 'text', label: '内容', required: true }] }
+const target = 'notes/main/edit'
+async function openSettings() {
+  await waitFor(() =>
+    expect(screen.getByRole('link', { name: '设置' }).getAttribute('href')).toContain(
+      encodeURIComponent(target),
+    ),
+  )
+  fireEvent.click(screen.getByRole('link', { name: '设置' }))
+}
+function settings(post: (path: string, options: RequestInit) => Promise<Response>) {
+  const data = mount(post)
+  data['ports/console'] = {
+    ports: [],
+    contributions: [
+      { id: target, contract: 'Manager.UI.SettingsPage', label: '笔记', pluginId: 'notes', page },
+    ],
+  }
+  data['plugins/graph'] = {
+    revision: 1,
+    subjectId: 'subject',
+    gaps: [],
+    packages: [
+      {
+        manifest: { pluginId: 'notes', parts: [] },
+        digest: '1',
+        parts: [{ id: 'main', effective: true }],
+      },
+    ],
+    console: { pluginId: 'host.console', parts: [] },
+    bindings: [
+      { from: target, to: 'host.console/management/settings' },
+      ...['query', 'command'].map((k) => ({
+        from: 'host.console/management/' + k,
+        to: 'notes/main/' + k,
+      })),
+    ],
+  }
+  return data
+}
+it('invalidates a page and its late query after another window disconnects', async () => {
+  let done!: (r: Response) => void
+  const post = vi.fn(() => new Promise<Response>((r) => (done = r)))
+  const data = settings(post)
+  await openSettings()
+  await waitFor(() => expect(post).toHaveBeenCalled())
+  data['ports/console'] = { ports: [], contributions: [] }
+  fireEvent.focus(window)
+  await screen.findByText('此设置页已不可用')
+  await act(async () =>
+    done(Response.json({ status: 'ok', settingsRevision: 1, values: { text: 'expired' } })),
+  )
+  expect(screen.queryByDisplayValue('expired')).toBeNull()
+  location.hash = ''
+})
+it('serializes settings commands, keeps the 409 draft and clears protected fields on 401', async () => {
+  let writes = 0
+  let remote = '原值'
+  const data = settings(async (path) => {
+    if (path.endsWith('query'))
+      return Response.json({ status: 'ok', settingsRevision: 1, values: { text: remote } })
+    writes++
+    if (writes === 1) {
+      remote = '其他窗口'
+      Object.assign(data['plugins/graph'] as object, { revision: 2 })
+      return Response.json({ error: 'revision_conflict' }, { status: 409 })
+    }
+    return new Response(null, { status: 401 })
+  })
+  await openSettings()
+  fireEvent.change(await screen.findByDisplayValue('原值'), { target: { value: '未保存' } })
+  const save = screen.getByText('保存设置')
+  fireEvent.click(save)
+  fireEvent.click(save)
+  fireEvent.click(await screen.findByRole('button', { name: '内容的冲突' }))
+  await screen.findByText('其他窗口')
+  expect(writes).toBe(1)
+  screen.getByDisplayValue('未保存')
+  fireEvent.click(screen.getByText('保留我的值'))
+  fireEvent.click(screen.getByText('保存设置'))
+  await screen.findByLabelText('管理令牌')
+  expect(screen.queryByDisplayValue('未保存')).toBeNull()
+  location.hash = ''
+})
+it('locks writes on offline, requires readback, then clears cached inputs on access loss', async () => {
+  const post = vi.fn(async () =>
+    Response.json({ status: 'ok', settingsRevision: 1, values: { text: '宿主值' } }),
+  )
+  const data = settings(post)
+  await openSettings()
+  fireEvent.change(await screen.findByDisplayValue('宿主值'), { target: { value: '本地草稿' } })
+  fireEvent(window, new Event('offline'))
+  await screen.findByText(/已断线/)
+  expect((screen.getByText('保存设置') as HTMLButtonElement).disabled).toBe(true)
+  fireEvent.click(screen.getByText('重新连接'))
+  await waitFor(() => expect((screen.getByText('保存设置') as HTMLButtonElement).disabled).toBe(false))
+  screen.getByDisplayValue('本地草稿')
+  data['ports/console'] = { ports: [], contributions: [] }
+  fireEvent.focus(window)
+  await screen.findByText('此设置页已不可用')
+  expect(screen.queryByDisplayValue('本地草稿')).toBeNull()
+  Object.assign(data['ports/console'] as object, {
+    contributions: [
+      { id: target, contract: 'Manager.UI.SettingsPage', label: '笔记', pluginId: 'notes', page },
+    ],
+  })
+  fireEvent.focus(window)
+  await screen.findByDisplayValue('宿主值')
+  expect(screen.queryByDisplayValue('本地草稿')).toBeNull()
+  location.hash = ''
+})
+it('renders declarative text literally and isolates unknown renderers', async () => {
+  const data = mount(vi.fn())
+  const contract = 'Manager.UI.Panel'
+  data['ports/console'] = {
+    ports: [],
+    contributions: [
+      {
+        id: 'one/main/state',
+        label: '面板一',
+        contract,
+        renderer: 'declarative',
+        panel: { sections: [{ title: '标题', text: '<button>untrusted</button>' }] },
+      },
+      { id: 'two/main/state', label: '面板二', contract, renderer: 'unknown' },
+    ],
+  }
+  fireEvent.click(await screen.findByRole('link', { name: '面板一' }))
+  await screen.findByText('<button>untrusted</button>')
+  expect(screen.queryByRole('button', { name: 'untrusted' })).toBeNull()
+  fireEvent.click(screen.getByRole('link', { name: '面板二' }))
+  await screen.findByText(/此渲染器不可用/)
+  fireEvent.click(screen.getByRole('link', { name: '宿主恢复' }))
+  await screen.findByDisplayValue('初始')
+  location.hash = ''
+})
+
+vi.mock('./Canvas', () => ({
+  Canvas: ({ layout }: { layout: ReturnType<typeof import('./Layout').useLayout> }) => (
+    <button onClick={() => layout.update({ viewport: { x: 0, y: 0, zoom: 2 } })}>
+      缩放 {layout.current?.viewport.zoom}
+    </button>
+  ),
+}))
+
+it.each(['panel 409', 'ports/console', 'plugins/graph'])(
+  'retains both drafts across %s until verified',
+  async (failure) => {
+    let remote = '已发布'
+    const writes: string[] = []
+    const current = { ...config, revision: 2 }
+    const data = settings(async (path) => {
+      if (path.endsWith('query'))
+        return Response.json({ status: 'ok', settingsRevision: 1, values: { text: remote } })
+      writes.push(path)
+      return Response.json({ error: 'revision_conflict', current }, { status: 409 })
+    })
+    const ports = data['ports/console'] as { contributions: unknown[] }
+    ports.contributions.push({
+      id: 'board',
+      label: '画布',
+      contract: 'Manager.UI.Panel',
+      renderer: 'plugin-canvas',
+    })
+    data['canvas/layout'] = {
+      subjectId: 'subject',
+      revision: 0,
+      nodes: {},
+      viewport: { x: 0, y: 0, zoom: 1 },
+    }
+    await openSettings()
+    fireEvent.change(await screen.findByDisplayValue('已发布'), { target: { value: '本地' } })
+    fireEvent.click(screen.getByRole('link', { name: '画布' }))
+    fireEvent.click(await screen.findByText('缩放 1'))
+    fireEvent.click(screen.getByRole('link', { name: '宿主恢复' }))
+    await screen.findByText('启用')
+    const saved = data[failure]
+    if (failure === 'panel 409') {
+      fireEvent.click(screen.getByText('启用'))
+      await screen.findByText(/修订冲突/)
+      Object.assign(data['host/status'] as object, { config: current })
+      data['host/panels'] = { revision: 2, panels: [panel] }
+    } else {
+      delete data[failure]
+      fireEvent.click(screen.getByText('刷新状态'))
+    }
+    await waitFor(() => expect(screen.queryByRole('link', { name: '笔记' })).toBeNull())
+    expect(screen.queryByDisplayValue('本地')).toBeNull()
+    expect(document.querySelectorAll('[data-dirty=true]')).toHaveLength(2)
+    data[failure] = saved
+    remote = '另一个窗口'
+    fireEvent.click(screen.getByText('刷新状态'))
+    await openSettings()
+    fireEvent.click(await screen.findByRole('button', { name: '内容的冲突' }))
+    await screen.findByText('另一个窗口')
+    screen.getByDisplayValue('本地')
+    fireEvent.click(screen.getByText('保留我的值'))
+    fireEvent.click(screen.getByRole('link', { name: '画布' }))
+    await screen.findByText('缩放 2')
+    expect(writes).toEqual(failure === 'panel 409' ? ['/api/host/panels/canvas/enable'] : [])
+    location.hash = ''
+  },
+)
+
+it.each(['session', 'subject', 'binding'])(
+  'purges a suspended draft on confirmed %s loss',
+  async (loss) => {
+    const data = settings(async () =>
+      Response.json({ status: 'ok', settingsRevision: 1, values: { text: '已发布' } }),
+    )
+    await openSettings()
+    fireEvent.change(await screen.findByDisplayValue('已发布'), { target: { value: '私有草稿' } })
+    const ports = data['ports/console']
+    delete data['ports/console']
+    fireEvent.focus(window)
+    await waitFor(() => expect(screen.queryByRole('link', { name: '笔记' })).toBeNull())
+    expect(document.querySelector('[data-dirty=true]')).toBeTruthy()
+    const graph = data['plugins/graph'] as { bindings: { from: string }[]; subjectId: string }
+    const saved = graph.bindings
+    if (loss === 'session') Object.assign(data['auth/session'] as object, { csrfToken: 'replacement' })
+    if (loss === 'subject') {
+      graph.subjectId = 'replacement'
+      Object.assign(data['host/status'] as object, { subjectId: graph.subjectId })
+    }
+    if (loss === 'binding') graph.bindings = saved.filter((l) => l.from !== target)
+    fireEvent.focus(window)
+    await waitFor(() => expect(document.querySelector('[data-dirty=true]')).toBeNull())
+    graph.bindings = saved
+    data['ports/console'] = ports
+    fireEvent.focus(window)
+    await screen.findByDisplayValue('已发布')
+    expect(screen.queryByDisplayValue('私有草稿')).toBeNull()
+    location.hash = ''
+  },
+)
+
+it.each(['caret', 'selection', 'move'])(
+  'keeps Ctrl+S focus and selection under delayed readback (%s)',
+  async (mode) => {
+    let saved = false
+    let finish!: (r: Response) => void
+    const readback = new Promise<Response>((resolve) => {
+      finish = resolve
+    })
+    settings(async (path) => {
+      if (path.endsWith('query'))
+        return saved
+          ? readback
+          : Response.json({ status: 'ok', settingsRevision: 1, values: { text: '原值' } })
+      saved = true
+      return Response.json({ status: 'saved', settingsRevision: 2 })
+    })
+    await openSettings()
+    const field = (await screen.findByDisplayValue('原值')) as HTMLInputElement
+    fireEvent.change(field, { target: { value: 'abc' } })
+    field.focus()
+    const start = mode === 'selection' ? 1 : 2
+    field.setSelectionRange(start, 2, 'backward')
+    fireEvent.keyDown(field, { key: 's', ctrlKey: true })
+    await waitFor(() => expect(saved).toBe(true))
+    // jsdom doesn't blur a focused input when disabled, unlike Chromium.
+    expect(field.disabled).toBe(false)
+    expect(field.readOnly).toBe(false)
+    const destination = mode === 'move' ? screen.getByText('查看连接') : field
+    if (mode === 'move') destination.focus()
+    await act(async () =>
+      finish(Response.json({ status: 'ok', settingsRevision: 2, values: { text: 'abc' } })),
+    )
+    await screen.findByText(/已保存 · 已回读/)
+    expect(document.activeElement).toBe(destination)
+    expect(field.readOnly).toBe(false)
+    if (mode !== 'move') {
+      expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([
+        start,
+        2,
+        'backward',
+      ])
+      field.setRangeText('x')
+      expect(field.value).toBe(mode === 'selection' ? 'axc' : 'abxc')
+    }
+    location.hash = ''
+  },
+)
+
+it.each(['same field', 'different fields', 'accept host'])(
+  'keeps a delayed settings conflict until explicit resolution (%s)',
+  async (mode) => {
+    const initial = { text: '开端', count: 7 }
+    let values = { ...initial }
+    let settingsRevision = 1
+    let reads = 0
+    const writes: { changeId: string; payload: typeof values }[] = []
+    let release!: (r: Response) => void
+    const pending = new Promise<Response>((resolve) => {
+      release = resolve
+    })
+    const schema = {
+      ...page,
+      fields: [...page.fields, { key: 'count', type: 'integer', label: '数量', required: true }],
+    }
+    const data = settings(async (path, options) => {
+      if (path.endsWith('query')) {
+        reads++
+        return Response.json({ page: schema, status: 'ok', values, settingsRevision })
+      }
+      const body = JSON.parse(String(options.body))
+      writes.push(body)
+      if (writes.length === 1) return pending
+      values = body.payload
+      settingsRevision++
+      return Response.json({ status: 'saved', settingsRevision })
+    })
+    const ports = data['ports/console'] as { contributions: { page: unknown }[] }
+    ports.contributions[0].page = schema
+    await openSettings()
+    await screen.findByDisplayValue('开端')
+    const same = mode !== 'different fields'
+    const local = same ? '我的内容' : '8'
+    fireEvent.change(screen.getByLabelText(same ? '内容' : '数量'), { target: { value: local } })
+    fireEvent.click(screen.getByText('保存设置'))
+    await waitFor(() => expect(writes).toHaveLength(1))
+    values = { text: '先到达', count: 7 }
+    settingsRevision = 2
+    await act(async () =>
+      release(
+        Response.json(
+          {
+            error: 'settings_conflict',
+            current: { page: schema, status: 'ok', values, settingsRevision, revision: 1 },
+          },
+          { status: 409 },
+        ),
+      ),
+    )
+    if (same) {
+      const marker = await screen.findByRole('button', { name: '内容的冲突' })
+      expect(screen.queryByText('先到达')).toBeNull()
+      expect(screen.queryByText('采用另一值')).toBeNull()
+      expect(screen.queryByRole('button', { name: '数量的冲突' })).toBeNull()
+      fireEvent.keyDown(screen.getByLabelText('内容'), { key: 's', ctrlKey: true })
+      expect(document.activeElement).toBe(marker)
+      fireEvent.click(marker)
+      await screen.findByText('先到达')
+      fireEvent.keyDown(screen.getByText('采用另一值'), { key: 'Escape' })
+      expect(screen.queryByText('先到达')).toBeNull()
+      expect(document.activeElement).toBe(marker)
+      fireEvent.click(marker)
+      screen.getByDisplayValue(local)
+      expect(screen.queryByText(/已保存 · 已回读/)).toBeNull()
+      expect((screen.getByText('保存设置') as HTMLButtonElement).disabled).toBe(true)
+      expect(reads).toBe(1)
+    }
+    expect(writes[0]).toMatchObject({
+      expectedSubjectId: 'subject',
+      expectedRevision: 1,
+      expectedSettingsRevision: 1,
+    })
+    if (mode === 'accept host') {
+      fireEvent.click(screen.getByText('采用另一值'))
+      screen.getByDisplayValue('先到达')
+      screen.getByDisplayValue('7')
+      expect(writes).toHaveLength(1)
+    } else {
+      if (same) {
+        fireEvent.click(screen.getByText('保留我的值'))
+        screen.getByDisplayValue(local)
+        expect(writes).toHaveLength(1)
+        fireEvent.click(screen.getByText('保存设置'))
+      }
+      await screen.findByText(/已保存 · 已回读/)
+      expect(writes).toHaveLength(2)
+      expect(writes[1]).toMatchObject({
+        expectedSettingsRevision: 2,
+        expectedRevision: 1,
+        payload: { text: same ? local : '先到达', count: same ? 7 : 8 },
+      })
+      expect(writes[1].changeId).not.toBe(writes[0].changeId)
+    }
+    location.hash = ''
+  },
+)
+
+it.each([403, 404])('clears the settings draft when save loses access (%i)', async (status) => {
+  settings(async (path) =>
+    path.endsWith('query')
+      ? Response.json({ status: 'ok', values: { text: '初稿' }, settingsRevision: 4 })
+      : Response.json({ error: status === 403 ? 'permission' : 'port_unbound' }, { status }),
+  )
+  await openSettings()
+  fireEvent.change(await screen.findByDisplayValue('初稿'), { target: { value: '私有草稿' } })
+  fireEvent.click(screen.getByText('保存设置'))
+  await waitFor(() => expect(screen.queryByDisplayValue('私有草稿')).toBeNull())
+  expect(document.querySelector('[data-dirty=true]')).toBeNull()
+  location.hash = ''
+})
+
+it('uses revision zero for no_data and detects a later revision even with identical readback', async () => {
+  let command: unknown
+  settings(async (path, options) => {
+    if (path.endsWith('query'))
+      return Response.json(
+        command
+          ? { status: 'ok', values: { text: '相同' }, settingsRevision: 2 }
+          : { status: 'no_data', values: null, settingsRevision: 0 },
+      )
+    command = JSON.parse(String(options.body))
+    return Response.json({ status: 'saved', settingsRevision: 1 })
+  })
+  await openSettings()
+  await screen.findByText('还没有保存过设置')
+  fireEvent.change(screen.getByLabelText('内容'), { target: { value: '相同' } })
+  fireEvent.click(screen.getByText('保存设置'))
+  await screen.findByText('已读取更新的设置')
+  expect(command).toMatchObject({ expectedSettingsRevision: 0 })
+  expect(screen.queryByText(/已保存 · 已回读/)).toBeNull()
+  location.hash = ''
+})
+
+it('separates mixed contributions, preserves each draft and invalidates only the removed page', async () => {
+  const data = settings(async () =>
+    Response.json({ status: 'no_data', values: null, settingsRevision: 0 }),
+  )
+  const ports = data['ports/console'] as { contributions: Record<string, unknown>[] }
+  const graph = data['plugins/graph'] as {
+    packages: Record<string, unknown>[]
+    bindings: { from: string; to: string }[]
+  }
+  const other = 'other/main/edit'
+  ports.contributions.push(
+    { ...ports.contributions[0], id: other, label: '统计', pluginId: 'other' },
+    {
+      contract: 'Manager.UI.Panel',
+      id: 'notes/main/panel',
+      label: '概览',
+      pluginId: 'notes',
+      renderer: 'declarative',
+    },
+  )
+  graph.packages.push({ ...graph.packages[0], manifest: { pluginId: 'other', parts: [] } })
+  graph.bindings.push(
+    ...graph.bindings.map((l) => ({
+      from: l.from.replace('notes/', 'other/'),
+      to: l.to.replace('notes/', 'other/'),
+    })),
+  )
+  await openSettings()
+  await screen.findByLabelText('内容')
+  expect(document.querySelector('header nav')!.textContent).toContain('概览')
+  expect(document.querySelector('header nav')!.textContent).not.toMatch(/统计|笔记/)
+  fireEvent.change(screen.getByLabelText('内容'), { target: { value: '草稿甲' } })
+  const next = screen.getByRole('link', { name: '统计' })
+  next.focus()
+  fireEvent.click(next)
+  const secondField = await screen.findByDisplayValue('')
+  expect(document.activeElement === next).toBe(true)
+  fireEvent.change(secondField, { target: { value: '草稿乙' } })
+  fireEvent.click(screen.getByRole('link', { name: '笔记' }))
+  await screen.findByDisplayValue('草稿甲')
+  ports.contributions.shift()
+  fireEvent.focus(window)
+  await screen.findByText('此设置页已不可用')
+  await waitFor(() => expect(document.querySelectorAll('[data-dirty=true]')).toHaveLength(1))
+  fireEvent.click(screen.getByRole('link', { name: '设置' }))
+  await screen.findByDisplayValue('草稿乙')
+  location.hash = ''
+})
+
+it('keeps new keystrokes during save and never sends them with the previous intent', async () => {
+  let finish!: (value: Response) => void
+  const commands: unknown[] = []
+  settings(async (path, options) => {
+    if (path.endsWith('query'))
+      return Response.json({
+        status: 'ok',
+        values: { text: commands.length ? '已提交' : '原值' },
+        settingsRevision: commands.length,
+      })
+    commands.push(JSON.parse(String(options.body)))
+    return new Promise((r) => {
+      finish = r
+    })
+  })
+  await openSettings()
+  const input = (await screen.findByDisplayValue('原值')) as HTMLInputElement
+  fireEvent.change(input, { target: { value: '已提交' } })
+  input.focus()
+  fireEvent.keyDown(input, { key: 's', ctrlKey: true })
+  fireEvent.change(input, { target: { value: '已提交后续' } })
+  input.setSelectionRange(3, 5, 'backward')
+  fireEvent.keyDown(input, { key: 's', ctrlKey: true })
+  await act(async () => finish(Response.json({ status: 'saved', settingsRevision: 1 })))
+  await screen.findByText('未保存')
+  expect(screen.getAllByRole('img', { name: '已修改' })).toHaveLength(1)
+  expect(input.value).toBe('已提交后续')
+  expect(document.activeElement).toBe(input)
+  expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([
+    3,
+    5,
+    'backward',
+  ])
+  expect(commands).toHaveLength(1)
+  expect(commands[0]).toMatchObject({ payload: { text: '已提交' } })
+  expect(screen.queryByText(/已保存 ·/)).toBeNull()
+  location.hash = ''
+})
+
+it.each(['equal', 'assembly', 'limit', 'unknown'])(
+  'handles %s without blind writes or unnecessary field choices',
+  async (mode) => {
+    const commands: { expectedRevision: number; changeId: string }[] = []
+    const data = settings(async (path, options) => {
+      if (path.endsWith('query'))
+        return Response.json({
+          status: 'ok',
+          values: {
+            text:
+              commands.length && (mode === 'unknown' || (mode === 'assembly' && commands.length > 1))
+                ? '新值'
+                : '原值',
+          },
+          settingsRevision: commands.length,
+        })
+      commands.push(JSON.parse(String(options.body)))
+      if (mode === 'unknown') return Response.json({ error: 'handler_fault' }, { status: 503 })
+      if (mode === 'assembly') {
+        if (commands.length > 1) return Response.json({ status: 'saved', settingsRevision: 2 })
+        data['plugins/graph'] = { ...(data['plugins/graph'] as object), revision: 2 }
+        return Response.json({ error: 'revision_conflict' }, { status: 409 })
+      }
+      return Response.json(
+        {
+          error: 'settings_conflict',
+          current: {
+            page,
+            status: 'ok',
+            values: { text: mode === 'equal' ? '新值' : '原值' },
+            settingsRevision: commands.length,
+            revision: 1,
+          },
+        },
+        { status: 409 },
+      )
+    })
+    await openSettings()
+    fireEvent.change(await screen.findByDisplayValue('原值'), { target: { value: '新值' } })
+    fireEvent.click(screen.getByText('保存设置'))
+    if (mode === 'unknown')
+      await waitFor(() => expect(document.querySelector('[data-dirty=true]')).toBeNull())
+    else
+      await screen.findByText(
+        mode === 'equal'
+          ? '已与宿主同步'
+          : mode === 'limit'
+            ? '设置已更新，请再保存'
+            : '已保存 · 已回读',
+      )
+    expect(commands).toHaveLength(mode === 'limit' ? 3 : mode === 'assembly' ? 2 : 1)
+    if (mode === 'assembly') expect(commands[1].expectedRevision).toBe(2)
+    expect(new Set(commands.map((c) => c.changeId)).size).toBe(commands.length)
+    expect(screen.queryByText('保留我的值')).toBeNull()
+    screen.getByDisplayValue('新值')
+    location.hash = ''
+  },
+)
+
+it.each(['schema', 'digest', 'command', 'subject'])(
+  'does not retry a rejected command after a change to %s',
+  async (loss) => {
+    let commands = 0
+    const data = settings(async (path) => {
+      if (path.endsWith('query'))
+        return Response.json({ status: 'ok', values: { text: '原值' }, settingsRevision: 1 })
+      commands++
+      const graph = data['plugins/graph'] as {
+        subjectId: string
+        packages: { digest: string }[]
+        bindings: { from: string }[]
+      }
+      if (loss === 'schema') {
+        const catalog = data['ports/console'] as { contributions: { page: typeof page }[] }
+        catalog.contributions[0].page = { ...page, title: '已更换' }
+      }
+      if (loss === 'digest') graph.packages[0].digest = 'replacement'
+      if (loss === 'command') graph.bindings = graph.bindings.filter((l) => !l.from.endsWith('/command'))
+      if (loss === 'subject') {
+        graph.subjectId = 'new'
+        Object.assign(data['host/status'] as object, { subjectId: 'new' })
+      }
+      return Response.json({ error: 'revision_conflict' }, { status: 409 })
+    })
+    await openSettings()
+    fireEvent.change(await screen.findByDisplayValue('原值'), { target: { value: '本地' } })
+    fireEvent.click(screen.getByText('保存设置'))
+    if (loss === 'command') await screen.findByText(/缺少保存连接/)
+    else await waitFor(() => expect(screen.queryByDisplayValue('本地')).toBeNull())
+    expect(commands).toBe(1)
+    location.hash = ''
+  },
+)
+
+it('marks only changed fields and clears a reverted draft without saving', async () => {
+  settings(async () =>
+    Response.json({ status: 'ok', values: { text: '原值' }, settingsRevision: 1 }),
+  )
+  await openSettings()
+  const input = await screen.findByDisplayValue('原值')
+  fireEvent.change(input, { target: { value: '修改' } })
+  screen.getByRole('img', { name: '已修改' })
+  expect(document.querySelector('.conflictMarker')).toBeNull()
+  fireEvent.change(input, { target: { value: '原值' } })
+  expect(document.querySelector('.editDot, [data-dirty=true]')).toBeNull()
+  location.hash = ''
+})
+
+it.each([false, true])(
+  'keeps a disputed quantity explicit when retyping its old value (edit text: %s)',
+  async (editText) => {
+    let values = { text: '开端', count: 7 }
+    let settingsRevision = 1
+    const writes: { payload: typeof values; expectedSettingsRevision: number }[] = []
+    const data = settings(async (path, options) => {
+      if (path.endsWith('query')) return Response.json({ status: 'ok', values, settingsRevision })
+      const body = JSON.parse(String(options.body))
+      writes.push(body)
+      settingsRevision++
+      if (writes.length === 1) {
+        values = { ...values, count: 9 }
+        return Response.json(
+          { error: 'settings_conflict', current: { revision: 1, status: 'ok', values, settingsRevision } },
+          { status: 409 },
+        )
+      }
+      values = body.payload
+      return Response.json({ status: 'saved', settingsRevision })
+    })
+    const ports = data['ports/console'] as { contributions: { page: unknown }[] }
+    ports.contributions[0].page = {
+      ...page,
+      fields: [...page.fields, { key: 'count', type: 'integer', label: '数量' }],
+    }
+    await openSettings()
+    const count = await screen.findByDisplayValue('7')
+    fireEvent.change(count, { target: { value: '8' } })
+    fireEvent.click(screen.getByText('保存设置'))
+    await screen.findByRole('button', { name: '数量的冲突' })
+    fireEvent.change(count, { target: { value: '7' } })
+    if (editText) fireEvent.change(screen.getByLabelText('内容'), { target: { value: '乙更新' } })
+    screen.getByDisplayValue('7')
+    expect((screen.getByText('保存设置') as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.keyDown(count, { key: 's', ctrlKey: true })
+    expect(writes).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: '数量的冲突' }))
+    screen.getByText('9')
+    fireEvent.click(screen.getByText('保留我的值'))
+    fireEvent.click(screen.getByText('保存设置'))
+    await screen.findByText(/已保存 · 已回读/)
+    expect(writes).toHaveLength(2)
+    expect(writes[1]).toMatchObject({
+      expectedSettingsRevision: 2,
+      payload: { text: editText ? '乙更新' : '开端', count: 7 },
+    })
+    screen.getByDisplayValue('7')
+    location.hash = ''
+  },
+)

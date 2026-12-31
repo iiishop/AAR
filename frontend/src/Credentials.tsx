@@ -32,7 +32,7 @@ export function Credentials({
   }
 
   return (
-    <section id="credentials">
+    <section id="credentials" data-dirty={!!draft}>
       <div className="line">
         <h2>
           <KeyRound />

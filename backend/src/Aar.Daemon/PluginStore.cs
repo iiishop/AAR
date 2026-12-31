@@ -7,6 +7,28 @@ namespace Aar.Daemon;
 
 internal sealed partial class HostStore
 {
+    static string Checksum(string value) => Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
+
+    static AssemblyState LoadAssembly(SqliteConnection db, string key, out string? raw)
+    {
+        Sql(db, """
+            CREATE TABLE IF NOT EXISTS assembly_state(subject TEXT PRIMARY KEY, payload TEXT NOT NULL, checksum TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS assembly_receipts(subject TEXT, change_id TEXT, fingerprint TEXT NOT NULL,
+                response TEXT NOT NULL, PRIMARY KEY(subject,change_id));
+            """);
+        raw = Sql(db, "SELECT payload FROM assembly_state WHERE subject=$0", key) as string;
+        if (raw != null && Sql(db, "SELECT checksum FROM assembly_state WHERE subject=$0", key) as string != Checksum(raw))
+            throw new HostError(503, "assembly_corrupt");
+        return raw == null ? new AssemblyState() : JsonSerializer.Deserialize<AssemblyState>(raw, Json)
+            ?? throw new HostError(503, "assembly_corrupt");
+    }
+
+    static void SaveAssembly(SqliteConnection db, string key, AssemblyState state, string? raw)
+    {
+        var payload = JsonSerializer.Serialize(state, Json);
+        if (payload != raw) Sql(db, "INSERT OR REPLACE INTO assembly_state VALUES($0,$1,$2)", key, payload, Checksum(payload));
+    }
+
     // The same lock and SQLite write transaction serialize safe mode, subject replacement,
     // graph changes, settings and event delivery. No live SDK handle owns a connection.
     public object Plugins(Func<Guid, AssemblyState, object> apply, PluginEdit? edit = null, bool preview = false)
@@ -21,18 +43,8 @@ internal sealed partial class HostStore
                 var host = Load(db, false);
                 if (host.Error != null || host.Config?.SafeMode != false) throw new HostError(503, host.Error ?? "safe_mode");
                 var id = host.Id!.Value;
-                Sql(db, """
-                    CREATE TABLE IF NOT EXISTS assembly_state(subject TEXT PRIMARY KEY, payload TEXT NOT NULL, checksum TEXT NOT NULL);
-                    CREATE TABLE IF NOT EXISTS assembly_receipts(subject TEXT, change_id TEXT, fingerprint TEXT NOT NULL,
-                        response TEXT NOT NULL, PRIMARY KEY(subject,change_id));
-                    """);
                 var key = id.ToString();
-                var raw = Sql(db, "SELECT payload FROM assembly_state WHERE subject=$0", key) as string;
-                static string Checksum(string value) => Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
-                if (raw != null && Sql(db, "SELECT checksum FROM assembly_state WHERE subject=$0", key) as string != Checksum(raw))
-                    throw new HostError(503, "assembly_corrupt");
-                var state = raw == null ? new AssemblyState() : JsonSerializer.Deserialize<AssemblyState>(raw, Json)
-                    ?? throw new HostError(503, "assembly_corrupt");
+                var state = LoadAssembly(db, key, out var raw);
                 T Once<T>(Guid subject, long revision, Guid changeId, object body, Func<T> run)
                 {
                     if (changeId == Guid.Empty || subject == Guid.Empty || revision < 0) throw new HostError(400, "invalid_request");
@@ -53,10 +65,12 @@ internal sealed partial class HostStore
                 // Dispatch resolves the current route and grants before it can access a receipt.
                 state.SaveOnce = (request, run) =>
                 {
-                    if (request.ChangeId == null && request.ExpectedSubjectId == null && request.ExpectedRevision == null)
+                    if (request.ChangeId == null && request.ExpectedSubjectId == null && request.ExpectedRevision == null &&
+                        request.ExpectedSettingsRevision == null)
                         return run();
                     if (request.ChangeId is not { } changeId || changeId == Guid.Empty ||
-                        request.ExpectedSubjectId == null || request.ExpectedRevision is null or < 0)
+                        request.ExpectedSubjectId == null || request.ExpectedRevision is null or < 0 ||
+                        request.ExpectedSettingsRevision is < 0)
                         throw new HostError(400, "invalid_request");
                     return Once(request.ExpectedSubjectId.Value, request.ExpectedRevision.Value, changeId, request, run);
                 };
@@ -68,8 +82,7 @@ internal sealed partial class HostStore
                 }
                 var response = edit == null ? apply(id, state) : Once(edit.ExpectedSubjectId, edit.ExpectedRevision, edit.ChangeId, edit, ApplyEdit);
                 if (preview) return response;
-                var payload = JsonSerializer.Serialize(state, Json);
-                if (payload != raw) Sql(db, "INSERT OR REPLACE INTO assembly_state VALUES($0,$1,$2)", key, payload, Checksum(payload));
+                SaveAssembly(db, key, state, raw);
                 tx.Commit();
                 return response;
             }

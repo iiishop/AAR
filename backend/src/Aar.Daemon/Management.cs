@@ -99,7 +99,10 @@ internal sealed class Management(HostPaths paths, HostStore store, IPluginCatalo
             {
                 revision = state.Config?.Revision,
                 panels = catalog.Contributions.Where(c => c.Contract == PanelPort).Select(c =>
-                    new Panel(c.Id, c.Label, Enabled(state.Config, c.Id), Active(state, c), c.Fault)).ToArray()
+                    new Panel(c.Id, c.Label, Enabled(state.Config, c.Id), Active(state, c), c.Fault,
+                        c.PluginId, c.Renderer, c.Fault ?? (!Enabled(state.Config, c.Id) ? "disabled" : null)))
+                    .Concat((catalog.Recoverable ?? []).Select(p => p with { Enabled = Enabled(state.Config, p.PanelId) }))
+                    .DistinctBy(p => p.PanelId).ToArray()
             };
         }
     }
@@ -108,13 +111,18 @@ internal sealed class Management(HostPaths paths, HostStore store, IPluginCatalo
     {
         lock (gate)
         {
-            var config = store.Publish($"panel/{enabled}/{id}", change, current =>
+            HostConfiguration Apply(HostConfiguration current)
             {
-                if (!catalog.Contributions.Any(c => c.Contract == PanelPort && c.Id == id))
+                if (!catalog.Contributions.Any(c => c.Contract == PanelPort && c.Id == id) &&
+                    catalog.Recoverable?.Any(p => p.PanelId == id) != true)
                     throw new HostError(404, "panel_unknown");
                 current.PanelOverrides[id] = enabled;
                 return current;
-            });
+            }
+            var action = $"panel/{enabled}/{id}";
+            var config = enabled && provider is PluginHost plugins
+                ? plugins.RecoverPanel(id, action, change, Apply)
+                : store.Publish(action, change, Apply);
             if (enabled) Scan(store.Read());
             return config;
         }

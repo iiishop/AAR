@@ -7,11 +7,39 @@ internal sealed partial class PluginHost
     string Staging => Path.Combine(paths.Data, "staging");
     string Folder(Guid id) => Path.Combine(Staging, id.ToString("N"));
 
+    void CheckStaging()
+    {
+        static bool Contains(string parent, string child)
+        {
+            var relative = Path.GetRelativePath(parent, child);
+            return !Path.IsPathRooted(relative) && relative != ".." &&
+                !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+        }
+        if (Contains(paths.Plugins, Staging)) throw new HostError(503, "staging_inside_plugins");
+        if (Contains(Staging, paths.Plugins)) throw new HostError(503, "plugins_inside_staging");
+    }
+
+    void CleanStaging()
+    {
+        if (!Directory.Exists(Staging)) return;
+        try
+        {
+            CheckStaging();
+            Packages.NoLink(Staging);
+            foreach (var path in Directory.EnumerateDirectories(Staging))
+                if (Guid.TryParseExact(Path.GetFileName(path), "N", out var id))
+                    try { RemoveStage(id); }
+                    catch (HostError e) { Console.Error.WriteLine($"Stage {id}: {e.Message}"); }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or HostError)
+        {
+            Console.Error.WriteLine("Staging cleanup failed. Check storage access and restart.");
+        }
+    }
+
     public async Task<object> Stage(HttpRequest request)
     {
-        var relative = Path.GetRelativePath(paths.Plugins, Staging);
-        if (!Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-            throw new HostError(503, "staging_inside_plugins");
+        CheckStaging();
         if (store.RequireHealthy().SafeMode) throw new HostError(503, "safe_mode");
         if (!request.HasFormContentType) throw new HostError(400, "multipart_required");
         Guid stageId = Guid.NewGuid();
@@ -43,7 +71,7 @@ internal sealed partial class PluginHost
             {
                 Refresh();
                 var conflict = packages.Found.Any(p => p.Id == target) || Path.Exists(Path.Combine(paths.Plugins, target));
-                return new { stageId, package.Manifest, package.Digest, target, conflict };
+                return new { stageId, package.Manifest, package.Digest, target, targetPath = Path.Combine(paths.Plugins, target), conflict };
             }
         }
         catch (Exception ex)
@@ -61,6 +89,7 @@ internal sealed partial class PluginHost
             if (store.RequireHealthy().SafeMode) throw new HostError(503, "safe_mode");
             try
             {
+                CheckStaging();
                 if (Directory.Exists(Folder(id)))
                 {
                     Packages.NoLink(Staging);
@@ -80,6 +109,7 @@ internal sealed partial class PluginHost
     {
         if (edit.Actions.Length != 1 || action.Kind is not ("install" or "activate"))
             throw new HostError(400, "single_install_required");
+        CheckStaging();
         var folder = Folder(action.StageId!.Value);
         Package package;
         try

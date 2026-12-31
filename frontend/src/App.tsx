@@ -140,7 +140,14 @@ function Access({ health }: { health: Health }) {
   }, [session])
 
   if (session)
-    return <Console key={session.expiresAt} session={session} onClear={clear} onSession={setSession} />
+    return (
+      <Console
+        key={session.expiresAt + session.csrfToken}
+        session={session}
+        onClear={clear}
+        onSession={setSession}
+      />
+    )
   return (
     <main className="login">
       <section>

@@ -19,8 +19,9 @@ internal sealed partial class PluginHost
                 if (!target.Allowed) throw new HostError(403, "permission");
                 if (target.Port.Page is not { } page || !graph.Contributions.Contains(target))
                     throw new HostError(graph.Links.Any(l => l.From == target.Key) ? 503 : 404, "page_unavailable");
-                if (!graph.Routes.Any(l => graph.Ports[l.From].Plugin == AssemblyGraph.ConsoleId &&
-                    graph.Ports[l.From].Port.Contract == contract && graph.Ports[l.To].Owner == target.Owner))
+                bool Bound(string route) => graph.Routes.Any(l => graph.Ports[l.From].Plugin == AssemblyGraph.ConsoleId &&
+                    graph.Ports[l.From].Port.Contract == route && graph.Ports[l.To].Owner == target.Owner);
+                if (!Bound(contract))
                     throw new HostError(404, "port_unbound");
                 var install = state.Plugins[target.Plugin];
                 var handler = loaded.GetValueOrDefault(target.Plugin) is { Suspended: false } code &&
@@ -29,7 +30,7 @@ internal sealed partial class PluginHost
                 var key = target.Part + "/" + target.Port.Id;
                 try
                 {
-                    if (contract == "Host.Management.Query" && request.Operation == "get")
+                    JsonElement? ReadValues()
                     {
                         var values = handler switch
                         {
@@ -38,20 +39,39 @@ internal sealed partial class PluginHost
                             _ => throw new HostError(503, "handler_missing")
                         };
                         if (values is { } value && !page.Accepts(value)) throw new HostError(503, "invalid_result");
-                        return new PortResponse(200, new { page, status = values == null ? "no_data" : "ok", values });
+                        return values;
+                    }
+                    if (contract == "Host.Management.Query" && request.Operation == "get")
+                    {
+                        var values = ReadValues();
+                        return new PortResponse(200, new { page, status = values == null ? "no_data" : "ok",
+                            values, settingsRevision = install.DataRevision });
                     }
                     if (contract != "Host.Management.Command" || request.Operation != "save" ||
                         request.Payload is not { } payload || !page.Accepts(payload))
                         throw new HostError(400, "invalid_settings");
                     return state.SaveOnce(request, () =>
                     {
+                        if (request.ExpectedSettingsRevision is long expected && expected != install.DataRevision)
+                        {
+                            // A conflict snapshot must respect the same read route as get.
+                            if (!Bound("Host.Management.Query")) throw new HostError(404, "port_unbound");
+                            var values = ReadValues();
+                            throw new HostError(409, "settings_conflict", new
+                            {
+                                page, status = values == null ? "no_data" : "ok", values,
+                                settingsRevision = install.DataRevision, revision = state.Revision
+                            });
+                        }
                         var bus = new EventBus(graph, state, loaded);
                         var events = bus.Publisher(target, null);
                         if (handler is ICommandHandler command) command.Save(target.Port.Id, payload, data, events);
                         else if (handler == null) data.Write(key, payload);
                         else throw new HostError(503, "handler_missing");
-                        install.Data = data.Snapshot();
-                        return new PortResponse(200, new { status = "saved", events = bus.Deliver() });
+                        data.Commit(install, alwaysAdvance: true);
+                        var delivery = bus.Deliver();
+                        return new PortResponse(200, new { status = "saved", events = delivery,
+                            settingsRevision = install.DataRevision });
                     });
                 }
                 catch (HostError) { throw; }
@@ -65,7 +85,15 @@ internal sealed partial class PluginHost
         readonly Dictionary<string, JsonElement> values = new(source);
         public JsonElement? Read(string key) => values.TryGetValue(key, out var value) ? value : null;
         public void Write(string key, JsonElement value) => values[key] = value.Clone();
-        public Dictionary<string, JsonElement> Snapshot() => new(values);
+        public void Commit(Installation install, bool alwaysAdvance = false)
+        {
+            if (!alwaysAdvance && values.Count == install.Data.Count &&
+                values.All(pair => install.Data.TryGetValue(pair.Key, out var old) && JsonElement.DeepEquals(old, pair.Value)))
+                return;
+            var snapshot = new Dictionary<string, JsonElement>(values);
+            install.DataRevision = checked(install.DataRevision + 1);
+            install.Data = snapshot;
+        }
     }
 
     sealed class EventBus(AssemblyGraph graph, AssemblyState state, Dictionary<string, Loaded> loaded)
@@ -108,7 +136,7 @@ internal sealed partial class PluginHost
                             code.Digest != install.InstalledDigest || code.Parts.GetValueOrDefault(input.Part) is not IEventSubscriber subscriber)
                             throw new InvalidOperationException();
                         subscriber.Receive(input.Port.Id, item.Message, data, Publisher(input, item.Message));
-                        install.Data = data.Snapshot();
+                        data.Commit(install);
                         delivered++;
                     }
                     catch (Exception)

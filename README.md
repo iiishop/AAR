@@ -48,6 +48,22 @@ npm run dev
 - **配置损坏**时确认“恢复上次可用配置”，将最新有效快照发布为新修订。没有有效快照时停机并从外部备份恢复。
 - **存储只读**时按页面路径恢复数据库文件和父目录的写权限，再重启宿主。数据库损坏时优先停机并从外部备份恢复。仅在接受新主体和空配置时确认“备份并重建数据库”，记录页面返回的损坏库备份路径。
 
+## 插件画布与宿主恢复
+
+构建会把 [插件画布](backend/plugins/official/manager/canvas/aar-plugin.json) 和 [宿主状态](backend/plugins/official/manager/status/aar-plugin.json) 复制到输出目录的 `plugins/official/manager/`。新主体首次启动只为无冲突且整包摘要与内嵌版本匹配的预装包建立默认信任、启用与连接。自定义空目录可以启动空宿主。已有主体不会因重启重新授权，升级后可从右上角「宿主恢复」核对磁盘包并授权启用。
+
+- 拖动画布空白处平移，滚轮缩放，拖动节点标题区调整位置。目录可按名称、ID、路径搜索，选中后点「查看详情」检查版本、部件与授权。端口的契约名、方向、版本与占用数可在悬停或聚焦时查看。实心表示有绑定，是否生效还取决于部件和必需连接。
+- 从任一端拉线，靠近兼容端口吸附，移开即释放，或用 Tab 聚焦端口后按 Enter 或空格选两端。箭头指向输入。预检后虚线表示拟新增，带断链标记的实线表示拟断开，相关节点和将移除的入口会点亮。左栏可查详情与风险。Esc 取消预览。确认连接并回读到绑定后，沿线点亮一次。减少动效时用静态标记。选线或打开详情可以断开或改接。改接在同一批中断旧线并接新线。暂不可用的手动连接可在「保留的选择」释放。
+- 编辑设置时可按 Ctrl+S 或 ⌘S 保存。点「保存布局」只保存节点和视口。遇到其他窗口修改时，默认采用宿主的坐标，可以勾选本地更改合并后再保存。装配冲突则须按最新图重新预检和确认。无关面板修订冲突或临时读取失败时，笔记和布局草稿仍留在当前窗口。点「刷新状态」后重新打开对应页面，核对变化再保存。断线后先重新连接核对，结果不明时请先查看宿主状态和磁盘目录。
+- 顶栏功能页来自 `GET /api/ports/console` 中有效的 `Manager.UI.Panel`。顶栏始终保留一个「设置」入口。每个有效的 `Manager.UI.SettingsPage` 在设置页左侧列为一项，右侧直接编辑。同一插件可以同时提供两种贡献。切换子菜单保留各自草稿，旧链接可直达对应项，点「查看连接」在画布定位。前端只使用内置画布、宿主状态、纯文本声明式面板与设置表单，不执行包脚本。画布停用或断开后从「宿主恢复」恢复插件画布。撤权或摘要变化时先核对来源和权限。若有必需缺口，还需在画布补齐连接。
+
+### 试用两份声明式样例
+
+1. 把 [RelayPanel](backend/samples/RelayPanel) 整个目录复制到实际扫描位置的 `local/examples/` 下。自动发现后从目录定位「变更中继」，直接点「核对安装与授权」。在「安装详情」核对来源、摘要及目标位置。点「安装并启用」，核对管理面板和接收事件的组合权限，点「同意并启用」。无权限需求时直接提交。此时面板已绑定，缺少必需的 `Sample.Changed` 输入。
+2. 将 [NoteSettings](backend/samples/NoteSettings) 文件夹拖入画布，也可以点「选择文件夹」。不支持文件夹读取的浏览器可用「手动放入目录」查看目标位置，复制后重新扫描。「仅安装」不会启用插件。磁盘包回到旧版本时可能保留原有信任与授权，管理台在同一批操作中停用它。拖入包若预检会自动启用则阻止提交，可改用手动放入目录。取消会请求清理，重复 ID 或目标目录冲突不能覆盖原包。多项权限分别勾选，技术名称在详情中。换包需重新同意。其他窗口已完成安装时，重新预检后只能管理当前包，停用请走详情中的显式操作。核对后授权启用，事件和查询、保存通路自动连接，「变更中继」出现。
+3. 把笔记节点的「设置页」输出连到管理台的同名输入（`Manager.UI.SettingsPage`），确认后从「设置」打开「笔记设置」。第一次还没有数据。填写内容、数量和启用状态并保存，重启同一宿主重新登录可回读。断开页面线会撤下入口并清除页面草稿，其他连接仍保留。重新接通可读取之前保存的值。
+4. 两个窗口改动不同字段时，一次保存即可合并。例如甲把内容改为「先到达」，乙只把数量改为 8，乙保存后得到「先到达 / 8」。同一字段改成相同值无需重复写入。字段名旁的琥珀点表示本地改动。同一字段改成不同值时，点击或用键盘激活警示标记，查看另一窗口的值。按 Esc 收起，或选择「采用另一值」「保留我的值」，再保存剩余修改。保存期间继续输入的内容保留为新草稿。未保存内容仅在页面内存中，退出、会话失效或刷新会丢失。
+
 ## 插件目录与 SDK
 
 构建方案后，将 `backend/samples/Writer/bin/Debug/net10.0` 和 `backend/samples/Reader/bin/Debug/net10.0` 各自的**内容**复制到两个独立目录，例如 `plugins/local/examples/writer/`、`plugins/official/reader/`。请从仓库根目录执行以下 Bash 示例，再启动宿主。
@@ -78,7 +94,7 @@ done
    画布可从 `compatibility` 和未满足最小连接数的 `gaps` 读取 `startup_cycle`。被拒的候选不进入 `bindings`。若原来的手动选择因启动环无法恢复，`retainedBindings` 会标明 `reason: "startup_cycle"` 和 `effective: false`。
    画布从 `retainedBindings` 读取暂未连通的手动选择。例如移走 C 并重启后，图中可能出现 `{"from":"c/main/x","to":"a/main/x","reason":"port_missing","effective":false}`。这条记录不计入 `bindings` 或可用路由。`reason` 说明端口缺失、权限不足或候选竞争等原因。`compatibility` 中的 `reserved` 仅说明其他候选不能自动占位。要释放选择，将该记录的 `from` 和 `to` 原样填入 `{"kind":"disconnect","from":"c/main/x","to":"a/main/x"}`，按第 3 步预检并提交。释放后重读图，核对替代候选是否已接通。
 
-2. 拖入时 `POST /plugins/stage` 使用 multipart，每个文件的 filename 为去掉顶层文件夹后的相对路径，分隔符为 `/`。单包最多 16 MiB、256 个文件和目录项、32 层，清单最多 128 KiB。禁止链接、绝对路径、越界和重复路径。返回 `stageId`、`manifest`、`digest`、`target`、`conflict`。取消用 `DELETE /plugins/stage/{stageId}`。暂存目录为数据目录下的 `staging`，须位于插件目录之外，提交使用同文件系统目录移动。不会覆盖现有目录。进程在移动后、事务完成前退出时，先重扫核对，再按磁盘包流程安装。
+2. 拖入时 `POST /plugins/stage` 使用 multipart，每个文件的 filename 为去掉顶层文件夹后的相对路径，分隔符为 `/`。单包最多 16 MiB、256 个文件和目录项、32 层，清单最多 128 KiB。禁止链接、绝对路径、越界和重复路径。返回 `stageId`、`manifest`、`digest`、`target`、`targetPath`、`conflict`。取消用 `DELETE /plugins/stage/{stageId}`。暂存目录为数据目录下的 `staging`，须位于插件目录之外，提交使用同文件系统目录移动。不会覆盖现有目录。进程在移动后、事务完成前退出时，先重扫核对，再按磁盘包流程安装。
 3. `POST /plugins/preflight` 和 `POST /plugins/commit` 使用相同 JSON，分别预览和提交。用图中真实值替换下列示意值。暂存安装仅支持一个 `install` 或 `activate` 动作，并额外传入 `stageId`。磁盘包可批量操作。
 
 ```json
@@ -95,7 +111,28 @@ done
 
 `activate` 合并了 `install`（附 digest）、`trust`（附 digest 和 grants）、`enable`。还可 `disable`、`revoke`、`uninstall`，保留私有数据和磁盘包。启停可附可选部件 `part`。连线动作如 `{"kind":"disconnect","from":"sample.writer/main/changed","to":"sample.reader/main/updates"}`，改用 `connect` 可显式恢复。每次新提交使用新 UUID，响应丢失时以相同请求重试。主体、修订或回执冲突返回 409，请重读图再决定。预检和失败提交不发布新装配。
 
-4. 两个程序集显示 `pendingRestart` 时重启并重新登录。通过 `GET /ports/console` 获取当前有效贡献。向 `POST /ports/query` 发送 `{"target":"sample.reader/main/view","operation":"get"}`，首次连接返回 `status: no_data`。向 `POST /ports/command` 发送 `{"target":"sample.writer/main/edit","operation":"save","payload":{"text":"hello"}}`，再查 Reader 可读到 hello。断开事件连线后再保存，Reader 保留旧值。设置保存可同时附上上述三个并发字段以启用幂等回执，校验当前装配修订，保存本身不推进装配修订。非法字段返回 400，无权返回 403，未绑定返回 404，处理故障返回 503。
+4. `GET /canvas/layout` 返回主体、独立修订、`nodes` 坐标字典与 `viewport`（x、y、zoom）。`POST /canvas/layout` 整份提交 nodes、viewport 和 expectedSubjectId、expectedRevision、changeId。修订冲突返回 409 与 current，不能直接覆盖。
+5. 两个程序集显示 `pendingRestart` 时重启并重新登录。通过 `GET /ports/console` 获取当前有效贡献。向 `POST /ports/query` 发送 `{"target":"sample.reader/main/view","operation":"get"}`，首次连接返回 `status: no_data`、`values: null`、`settingsRevision: 0` 及页面定义 `page`。以同样方式读取 `sample.writer/main/edit`，使用 **Writer 自己的** 设置修订保存。再查 Reader 可读到 hello。断开事件连线后再保存，Reader 保留旧值。
+
+### 设置保存与并发
+
+向 `POST /ports/command` 发送以下请求。示例中的主体和装配修订取自当前装配图，设置修订取自所编辑插件的最近一次读取，每次新提交生成新的 UUID。
+
+```json
+{
+  "target": "sample.writer/main/edit",
+  "operation": "save",
+  "payload": { "text": "hello" },
+  "expectedSubjectId": "<subjectId>",
+  "expectedRevision": 5,
+  "expectedSettingsRevision": 0,
+  "changeId": "20b1b05e-b845-45b2-a071-212c892f6550"
+}
+```
+
+- 宿主在提交时先校验装配修订，再校验设置修订。成功返回 `status: saved`、`events` 和新的 `settingsRevision`。每次保存及事件实际改变订阅者数据时，分别递增相应插件的设置修订，重启后保留。装配修订不变。
+- 装配过期返回 `409 revision_conflict`，须重新核对装配。设置过期返回 `409 settings_conflict`，不写入。响应的 `current` 含 `page`、`status`、`values`、`settingsRevision` 和装配修订 `revision`。管理台只在这两种明确拒绝后重新核验会话、主体、插件摘要、页面定义和有效连线。按原值、草稿与宿主值逐字段合并，无冲突且仍需写入时使用最新两项修订和新 `changeId`，每次保存最多自动重试两次。遇到持续竞争保留草稿。
+- 管理台遇到未知回执先重新读取，不自动重放命令。接口支持相同请求原样重试，同一 `changeId` 改参复用返回 `409 change_id_reused`。管理台每次保存都传非负的 `expectedSettingsRevision` 和其余三个并发字段。旧调用方省略设置修订时不校验设置版本。字段非法返回 400，无权返回 403，未绑定返回 404，处理故障返回 503。
 
 ## 测试与构建
 

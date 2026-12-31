@@ -1,0 +1,31 @@
+{
+  "pluginId": "official.manager.canvas",
+  "name": "插件画布",
+  "version": "1.0.0",
+  "source": "AAR",
+  "runtime": "declarative",
+  "permissions": [
+    "use"
+  ],
+  "parts": [
+    {
+      "id": "main",
+      "optional": true,
+      "ports": [
+        {
+          "id": "panel",
+          "contract": "Manager.UI.Panel",
+          "interaction": "ui-contribution",
+          "direction": "output",
+          "scope": "local",
+          "permission": "use",
+          "version": "1.0.0",
+          "panel": {
+            "title": "插件画布",
+            "renderer": "plugin-canvas"
+          }
+        }
+      ]
+    }
+  ]
+}
