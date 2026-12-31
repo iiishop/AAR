@@ -25,7 +25,7 @@ import {
 } from './graph'
 import type { Host } from './useHost'
 export type Plan = { title: string; actions: Action[]; base: Graph }
-function pages(graph: Graph, host: Host) {
+export function pages(graph: Graph, host: Host) {
   const result = new Map<string, string>()
   for (const { from, to } of graph.bindings) {
     if (owner(to) !== graph.console.pluginId || !live(graph, from)) continue
@@ -130,11 +130,13 @@ function Impact({
   before,
   after,
   host,
+  compact,
   installing,
 }: {
   before: Graph
   after: Graph
   host: Host
+  compact?: boolean
   installing?: string
 }) {
   const old = pages(before, host),
@@ -150,6 +152,12 @@ function Impact({
     b = new Set(after.bindings.map(linkId))
   const added = after.bindings.filter((l) => !a.has(linkId(l)))
   const lost = before.bindings.filter((l) => !b.has(linkId(l)))
+  const routes = (
+    <>
+      <Connections graph={before} links={lost} removed />
+      <Connections graph={after} links={added} />
+    </>
+  )
   const ports = endpoints(after)
   function gapLabel(key: string) {
     const port = ports.get(key)
@@ -203,8 +211,14 @@ function Impact({
             {p.pendingRestart ? '重启宿主并重新登录后生效' : p.fault || '未生效，请核对授权和连接'}
           </aside>
         ))}
-      <Connections graph={before} links={lost} removed />
-      <Connections graph={after} links={added} />
+      {compact && (lost.length || added.length) ? (
+        <details>
+          <summary>连接详情</summary>
+          {routes}
+        </details>
+      ) : (
+        routes
+      )}
     </div>
   )
 }
@@ -216,18 +230,24 @@ export function Preview({
   blocked = false,
   onRebase,
   footerTarget,
+  compact,
+  onImpact,
 }: {
   plan: Plan
   host: Host
   cancel: () => void
-  done: (added?: string) => void
+  done: (added?: string, graph?: Graph) => void
+  compact?: boolean
+  onImpact?: (graph?: Graph) => void
   blocked?: boolean
   footerTarget?: HTMLElement | null
-  onRebase?: (revision: number) => void
+  onRebase?: (graph: Graph) => void
 }) {
   const { actions, title } = plan
   const current = host.view!.graph!
-  const [base, setBase] = useState(plan.base)
+  const [retry, setRetry] = useState(0)
+  const [fallback, setFallback] = useState<Graph>()
+  const base = fallback ?? plan.base
   const [result, setResult] = useState<{
     graph: Graph
     body: ReturnType<typeof edit> & { actions: Action[] }
@@ -242,13 +262,13 @@ export function Preview({
   function reject(e: unknown) {
     if (e instanceof Rejection && e.status < 500)
       setError(reason(e.message) + ' ' + (e.cycle?.join(' → ') ?? '') + ' · 未应用')
-    else setError('结果待核对，请刷新后检查装配和磁盘目录')
+    else setError(lock.current ? '结果待核对，请刷新后检查装配和磁盘目录' : '预检失败，请检查连接后重试')
     setResult(undefined)
   }
   useEffect(() => {
     setResult(undefined)
-    if (!unknown) setError('')
     if (invalid) return
+    setError('')
     const c = (controller.current = new AbortController())
     const body = { ...edit(base), actions }
     host.call<Graph>('plugins/preflight', c.signal, body).then(
@@ -271,7 +291,12 @@ export function Preview({
       },
     )
     return () => c.abort()
-  }, [base, invalid])
+  }, [base, invalid, retry])
+  useEffect(() => {
+    if (!onImpact || !result || invalid) return
+    onImpact(result.graph)
+    return () => onImpact(undefined)
+  }, [result, invalid, onImpact])
   async function commit() {
     if (lock.current || invalid || !result || host.busy) return
     lock.current = true
@@ -280,7 +305,7 @@ export function Preview({
     try {
       await host.call('plugins/commit', signal, result.body, true)
       const next = await host.run()
-      if (!next) {
+      if (!next?.graph || next.graph.subjectId !== base.subjectId) {
         setUnknown(true)
         setError('已提交，回读失败，请重新连接核对结果')
         setResult(undefined)
@@ -289,7 +314,7 @@ export function Preview({
       const added = next.ports?.contributions.find(
         (c) => !host.view?.ports?.contributions.some((x) => x.id === c.id),
       )
-      done(added?.id)
+      done(added?.id, next.graph ?? undefined)
     } catch (e) {
       if (!signal.aborted) {
         if (!(e instanceof Rejection) || e.status >= 500) setUnknown(true)
@@ -300,31 +325,29 @@ export function Preview({
       setSaving(false)
     }
   }
-  const footer = (
-    <footer className="actions">
-      <button disabled={saving} onClick={cancel}>
-        取消
-      </button>
+  const submit = (
+    <>
       {unknown ? null : changed || error ? (
         <button
           disabled={host.stale || saving || blocked}
           onClick={() => {
-            setBase({ ...current })
-            onRebase?.(current.revision)
+            if (onRebase) onRebase(current)
+            else setFallback(current)
+            setRetry((x) => x + 1)
           }}
         >
           按最新装配重新预检
         </button>
       ) : (
         <button
-          className="primary"
+          className={actions[0]?.kind === 'install' ? undefined : 'primary'}
           disabled={invalid || saving || host.busy || !result}
           onClick={commit}
         >
           {saving ? '正在提交…' : title}
         </button>
       )}
-    </footer>
+    </>
   )
   return (
     <>
@@ -364,7 +387,7 @@ export function Preview({
                 <p key={p.relativePath}>
                   当前授权{' '}
                   {permissions(p.manifest)
-                    .filter((x) => p.grants.includes(x.key))
+                    .filter((x) => p.trusted && p.grants.includes(x.key))
                     .map((x) => x.label)
                     .join('、') || '无'}
                 </p>
@@ -379,6 +402,7 @@ export function Preview({
         {!invalid && !error && !result && '正在预检…'}
         {result && !changed && !invalid && (
           <Impact
+            compact={compact}
             before={base}
             after={result.graph}
             host={host}
@@ -386,7 +410,16 @@ export function Preview({
           />
         )}
       </div>
-      {footerTarget ? createPortal(footer, footerTarget) : footer}
+      {footerTarget === undefined ? (
+        <footer className="actions">
+          <button disabled={saving} onClick={cancel}>
+            取消
+          </button>
+          {submit}
+        </footer>
+      ) : (
+        footerTarget && createPortal(submit, footerTarget)
+      )}
     </>
   )
 }

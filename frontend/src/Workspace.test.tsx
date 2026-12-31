@@ -222,6 +222,7 @@ function openInstaller(call: ReturnType<typeof vi.fn>, split = false, disk?: Par
     installed: true,
     installedDigest: item.digest,
     enabled: true,
+    trusted: true,
     grants: ['read'],
     ...disk,
   } as Package
@@ -235,20 +236,19 @@ function openInstaller(call: ReturnType<typeof vi.fn>, split = false, disk?: Par
     />
   )
   const { rerender } = render(show(pkg))
-  return (grants: string[]) => rerender(show({ ...pkg, grants }))
+  return (grants: string[], changes?: Partial<Package>) => rerender(show({ ...pkg, grants, ...changes }))
 }
 it('keeps install-only free of grants and discards consent when switching back', async () => {
   const call = vi.fn().mockResolvedValue(g)
   openInstaller(call)
-  const toggle = screen.getByLabelText('安装后启用')
-  expect(screen.getAllByRole('checkbox')).toHaveLength(1)
+  expect(screen.queryByRole('checkbox')).toBeNull()
   expect(screen.getByText('安装详情').closest('details')?.open).toBe(false)
-  fireEvent.click(toggle)
-  expect((screen.getByText('安装并启用') as HTMLButtonElement).disabled).toBe(true)
-  expect(screen.getAllByRole('checkbox')).toHaveLength(2)
-  fireEvent.click(screen.getByRole('checkbox', { name: /一并允许.*读写/ }))
+  fireEvent.click(screen.getByText('安装并启用'))
+  expect(screen.queryByRole('checkbox')).toBeNull()
+  expect(screen.getByText('读写本插件设置')).toBeTruthy()
   await waitFor(() => expect(call.mock.calls.at(-1)?.[2].actions[0].grants).toEqual(['use']))
-  fireEvent.click(toggle)
+  expect(call.mock.calls.every((c) => c[0] === 'plugins/preflight')).toBe(true)
+  fireEvent.click(screen.getByText('返回'))
   const submit = screen.getByText('仅安装') as HTMLButtonElement
   await waitFor(() => expect(submit.disabled).toBe(false))
   fireEvent.click(submit)
@@ -260,10 +260,10 @@ it('keeps install-only free of grants and discards consent when switching back',
 it('keeps read and write independently selectable only when the manifest separates them', async () => {
   const call = vi.fn().mockResolvedValue(g)
   openInstaller(call, true)
-  fireEvent.click(screen.getByLabelText('安装后启用'))
+  fireEvent.click(screen.getByText('安装并启用'))
   fireEvent.click(screen.getByRole('checkbox', { name: /读取此插件/ }))
   expect((screen.getByRole('checkbox', { name: /保存此插件/ }) as HTMLInputElement).checked).toBe(false)
-  const submit = screen.getByText('安装并启用') as HTMLButtonElement
+  const submit = screen.getByText('同意并启用') as HTMLButtonElement
   await waitFor(() => expect(submit.disabled).toBe(false))
   fireEvent.click(submit)
   await waitFor(() => expect(call.mock.calls.at(-1)?.[0]).toBe('plugins/commit'))
@@ -317,14 +317,83 @@ it('rebases current grants and preserves only explicit choices after another win
 })
 
 it('blocks a single-action stage install that would silently activate historical trust', async () => {
-  const call = vi
-    .fn()
-    .mockResolvedValue({
-      ...g,
-      packages: [{ ...pkg('notes'), enabled: true, effective: true, relativePath: 'notes' }],
-    })
+  const call = vi.fn().mockResolvedValue({
+    ...g,
+    packages: [{ ...pkg('notes'), enabled: true, effective: true, relativePath: 'notes' }],
+  })
   openInstaller(call)
   await screen.findByText(/已阻止安装/)
   expect(screen.queryByText('仅安装')).toBeNull()
   expect(call.mock.calls.map((c) => c[0])).toEqual(['plugins/preflight'])
+})
+
+it('requires fresh consent for an expanded digest despite a historical grant of the same name', async () => {
+  const call = vi.fn().mockResolvedValue(g)
+  openInstaller(call, false, { trusted: false, installedDigest: 'v1', grants: ['use'] })
+  fireEvent.click(screen.getByText('安装并启用'))
+  expect(screen.queryByText('已授权')).toBeNull()
+  expect(screen.getByText('需重新授权')).toBeTruthy()
+  expect(screen.queryByText('当前授权')).toBeNull()
+  const consent = screen.getByText('同意并启用') as HTMLButtonElement
+  await waitFor(() => expect(consent.disabled).toBe(false))
+  fireEvent.click(consent)
+  expect(call.mock.calls.at(-1)![2].actions).toMatchObject([{ kind: 'activate', grants: ['use'] }])
+})
+
+it('removes stale install when another window has already activated the disk package', async () => {
+  const call = vi.fn().mockResolvedValue(g)
+  const update = openInstaller(call, false, {
+    installed: false,
+    enabled: false,
+    trusted: false,
+    installedDigest: null,
+    grants: [],
+  })
+  await waitFor(() => expect((screen.getByText('仅安装') as HTMLButtonElement).disabled).toBe(false))
+  update(['use'], { installed: true, enabled: true, trusted: true, installedDigest: 'test-digest' })
+  fireEvent.click(screen.getByText('按最新装配重新预检'))
+  expect(screen.getByText('已在其他窗口安装并启用')).toBeTruthy()
+  expect(screen.queryByText('仅安装')).toBeNull()
+  expect(screen.queryByText('授权并启用')).toBeNull()
+  expect(call).toHaveBeenCalledTimes(1)
+  fireEvent.click(screen.getByText('管理启用权限'))
+  await waitFor(() =>
+    expect(call.mock.calls.at(-1)![2]).toMatchObject({
+      expectedRevision: 5,
+      actions: [{ kind: 'activate' }],
+    }),
+  )
+})
+
+it.each([new Rejection(409, 'revision_conflict'), new DOMException('timeout', 'TimeoutError')])(
+  'clears preflight highlights on failed commit without reporting success (%s)',
+  async (error) => {
+    const after = { ...g, revision: 5 }
+    const call = vi.fn().mockResolvedValueOnce(after).mockRejectedValueOnce(error)
+    const done = vi.fn(),
+      impact = vi.fn()
+    const plan = {
+      title: '确认断开',
+      base: g,
+      actions: [{ kind: 'disconnect', from: 'a/p/x', to: 'b/p/y' }],
+    }
+    render(<Preview host={host(call)} plan={plan} cancel={vi.fn()} done={done} onImpact={impact} />)
+    await waitFor(() => expect(impact).toHaveBeenLastCalledWith(after))
+    fireEvent.click(screen.getByText('确认断开'))
+    await screen.findByRole('alert')
+    await waitFor(() => expect(impact).toHaveBeenLastCalledWith(undefined))
+    expect(done).not.toHaveBeenCalled()
+    expect(call).toHaveBeenCalledTimes(2)
+  },
+)
+it('requires an explicit grant after revocation and drops the old digest if changed while open', async () => {
+  const call = vi.fn().mockResolvedValue(g)
+  const update = openInstaller(call, false, { trusted: false, grants: ['use'] })
+  expect(screen.getByText('需重新授权')).toBeTruthy()
+  expect(screen.queryByText('已授权')).toBeNull()
+  update(['use'], { digest: 'replacement' })
+  fireEvent.click(screen.getByText('按最新装配重新预检'))
+  expect(screen.queryByText('授权并启用')).toBeNull()
+  expect(screen.getByText(/包已变化/)).toBeTruthy()
+  expect(call.mock.calls.every((c) => c[0] === 'plugins/preflight')).toBe(true)
 })

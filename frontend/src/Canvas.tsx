@@ -26,10 +26,11 @@ import {
 } from './graph'
 import { positions, type LayoutState } from './Layout'
 import { portDisplay } from './capabilities'
+import { wireChanges } from './wireChanges'
 import { Card, Wire } from './Nodes'
 import { Directory, Details } from './Directory'
 import { ImportButtons, Installer, useImport } from './Install'
-import { Preview, type Plan } from './Preview'
+import { Preview, pages, type Plan } from './Preview'
 import type { Host } from './useHost'
 
 const nodeTypes = { card: Card },
@@ -41,6 +42,7 @@ type Props = {
   title: string
   focus?: string
   open: (id: string) => void
+  setImpacted: (ids: string[]) => void
 }
 export function Canvas(props: Props) {
   return (
@@ -50,7 +52,7 @@ export function Canvas(props: Props) {
   )
 }
 
-function Board({ host, g, layout, title, focus, open }: Props) {
+function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
   const flow = useReactFlow()
   const initialized = useNodesInitialized()
   const state = useImport(host)
@@ -63,7 +65,22 @@ function Board({ host, g, layout, title, focus, open }: Props) {
   const [start, setStart] = useState<string>()
   const [replace, setReplace] = useState<Link>()
   const [preview, setPreview] = useState<Plan>()
-  const [rebased, setRebased] = useState<number>()
+  const [resume, setResume] = useState<{ start?: string; replace?: Link }>()
+  const [impact, setImpact] = useState<Graph>()
+  const [pulse, setPulse] = useState<string>()
+  const { zoom, x: panX, y: panY } = useViewport()
+  const board = useRef<HTMLDivElement>(null)
+  const [bounds, setBounds] = useState({ width: 0, height: 0 })
+  useEffect(() => {
+    const observer = new ResizeObserver(([entry]) => setBounds(entry.contentRect))
+    observer.observe(board.current!)
+    return () => observer.disconnect()
+  }, [])
+  useEffect(() => {
+    if (!pulse) return
+    const timer = setTimeout(() => setPulse(undefined), 1100)
+    return () => clearTimeout(timer)
+  }, [pulse])
   const [hint, tell] = useState('')
   const [added, setAdded] = useState<string>()
   useEffect(() => {
@@ -129,6 +146,7 @@ function Board({ host, g, layout, title, focus, open }: Props) {
     setStart(undefined)
     setReplace(undefined)
     setPreview(undefined)
+    setImpact(undefined)
     setLine(undefined)
     show(undefined)
     tell('')
@@ -147,18 +165,35 @@ function Board({ host, g, layout, title, focus, open }: Props) {
   }
   function plan(title: string, ...actions: Action[]) {
     if (locked || preview) return
-    select(undefined)
-    setRebased(undefined)
+    setResume({ start, replace })
+    setPulse(undefined)
     setPreview({ title, actions, base: g })
     setStart(undefined)
     setReplace(undefined)
     tell('')
     setAdded(undefined)
   }
-  function done(id?: string) {
+  function cancelPlan() {
+    setPreview(undefined)
+    setImpact(undefined)
+    tell('')
+    if (preview?.base.revision === g.revision && resume?.replace) {
+      setStart(resume.start)
+      setReplace(resume.replace)
+    }
+    if (!detail) priorFocus.current?.focus({ preventScroll: true })
+  }
+  function done(id?: string, next?: Graph) {
+    const wire = preview?.actions.find((a) => a.kind === 'connect')
+    const confirmed =
+      wire &&
+      next?.subjectId === g.subjectId &&
+      next.bindings.find((l) => l.from === wire.from && l.to === wire.to)
+    if (confirmed) setPulse(linkId(confirmed))
     clear()
+    select(undefined)
     setAdded(id)
-    tell(id ? '' : '已提交')
+    tell(wire && !confirmed ? '连接待核对' : id ? '' : '已提交')
   }
   function check(key: string) {
     return start ? mismatch(g, ports, start, key, replace) : ''
@@ -177,6 +212,7 @@ function Board({ host, g, layout, title, focus, open }: Props) {
   }
   function pick(key: string) {
     if (preview || locked) return
+    setPulse(undefined)
     if (!start) priorFocus.current = document.activeElement as HTMLElement
     if (start === key) {
       clear()
@@ -206,9 +242,15 @@ function Board({ host, g, layout, title, focus, open }: Props) {
       .filter(Boolean)
       .join(' · ')
   }
+  const candidate = g.packages.find(
+    (p) =>
+      !p.conflict &&
+      nodeId(p) === selected &&
+      (!p.installed || !p.trusted || p.digest !== p.installedDigest),
+  )
   const wide = !!(detail || preview || (start && !pulling))
   useEffect(() => {
-    if (preview || (detail && !start)) back.current?.focus()
+    if (preview || (detail && !start)) back.current?.focus({ preventScroll: true })
     function escape(e: KeyboardEvent) {
       if (
         e.key === 'Escape' &&
@@ -217,11 +259,26 @@ function Board({ host, g, layout, title, focus, open }: Props) {
         !document.querySelector('dialog[open]') &&
         !host.busy
       )
-        clear()
+        preview ? cancelPlan() : clear()
     }
     window.addEventListener('keydown', escape)
     return () => window.removeEventListener('keydown', escape)
-  }, [preview, detail, start, state.item, state.manual, host.busy])
+  }, [preview, detail, start, state.item, state.manual, host.busy, g.revision])
+  const reviewing = preview && preview.base.revision === g.revision && !host.stale
+  const after = reviewing && preview.actions.some((a) => a.from && a.to) ? impact : undefined
+  const delta = useMemo(() => wireChanges(g, after), [g, after])
+  const affected = [
+    ...g.bindings,
+    ...(after?.bindings.filter((l) => delta.get(linkId(l)) === 'added') ?? []),
+  ].filter((l) => delta.has(linkId(l)))
+  const sources = new Set(affected.map((l) => owner(l.from)))
+  const targets = new Set(affected.map((l) => owner(l.to)))
+  useEffect(() => {
+    if (!after) return
+    const next = pages(after, host)
+    setImpacted([...pages(g, host).keys()].filter((id) => !next.has(id)))
+    return () => setImpacted([])
+  }, [after, setImpacted])
   const list = [g.console.pluginId, ...g.packages.map(nodeId)]
   const nodes = list.map((id, i) => ({
     id,
@@ -232,7 +289,8 @@ function Board({ host, g, layout, title, focus, open }: Props) {
     data: {
       pkg: i ? g.packages[i - 1] : undefined,
       graph: g,
-      selected: selected === id,
+      selected: !preview && selected === id,
+      impact: sources.has(id) ? 'origin' : targets.has(id) ? 'destination' : '',
       start,
       check,
       pick,
@@ -254,47 +312,86 @@ function Board({ host, g, layout, title, focus, open }: Props) {
         layout.update({ nodes: { ...coords, ...next }, viewport: flow.getViewport() })
     }
   }
+  const outside = affected.some((l) =>
+    [owner(l.from), owner(l.to)].some((id) => {
+      const size = measurements[id],
+        pos = coords[id]
+      if (!pos || !size?.width || !size.height) return true
+      const left = panX + pos.x * zoom,
+        top = panY + pos.y * zoom
+      return (
+        left < 0 ||
+        top < 0 ||
+        left + size.width * zoom > bounds.width ||
+        top + size.height * zoom > bounds.height
+      )
+    }),
+  )
   const bottom = Math.max(...nodes.map((n) => n.position.y + (n.measured?.height ?? 0)))
-  const planned =
-    preview && (rebased ?? preview.base.revision) === g.revision && !host.stale
-      ? preview.actions.filter((a) => a.kind === 'connect').map((a) => ({ from: a.from!, to: a.to! }))
-      : []
-  const edges: Edge[] = [
-    ...g.bindings,
-    ...planned.filter(
-      (p) => !g.bindings.some((l) => linkId(l) === linkId(p)) && ports.has(p.from) && ports.has(p.to),
-    ),
-  ].map((l, i) => {
-    const draft =
-      preview &&
-      (rebased ?? preview?.base.revision) === g.revision &&
-      !host.stale &&
-      preview.actions.some((a) => a.from === l.from && a.to === l.to)
-    const source = owner(l.from),
-      target = owner(l.to)
-    const stroke = draft ? '#d97706' : selected === source || selected === target ? '#5255df' : '#818cf8'
-    return {
-      id: linkId(l),
-      ariaLabel: linkId(l),
-      domAttributes: {
-        onKeyDown: (event: React.KeyboardEvent<SVGGElement>) => {
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault()
-            inspect(source, l)
-          }
+  const edges: Edge[] = [...g.bindings, ...affected.filter((l) => delta.get(linkId(l)) === 'added')].map(
+    (l, i) => {
+      const change = delta.get(linkId(l))
+      // Leave a separate lane for the proposed route when both turn back to the same input.
+      const rewire = change === 'added' && affected.some((old) => delta.get(linkId(old)) === 'removed')
+      const lane = rewire ? 5 : i % 4
+      const source = owner(l.from),
+        target = owner(l.to)
+      const stroke =
+        change === 'removed' || change === 'inactive'
+          ? '#b53463'
+          : change
+            ? '#4f46d5'
+            : !preview && (selected === source || selected === target)
+              ? '#5255df'
+              : '#818cf8'
+      return {
+        id: linkId(l),
+        zIndex: change || pulse === linkId(l) ? 1 : 0,
+        ariaLabel:
+          (change
+            ? { added: '拟新增', removed: '拟断开', activated: '将生效', inactive: '将失效' }[change] +
+              ' '
+            : '') + linkId(l),
+        domAttributes: {
+          onKeyDown: (event: React.KeyboardEvent<SVGGElement>) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              inspect(source, l)
+            }
+          },
         },
-      },
-      source,
-      target,
-      sourceHandle: l.from,
-      targetHandle: l.to,
-      type: 'wire',
-      data: { turn: bottom + 32 + (i % 4) * 10, lane: i % 4 },
-      style: { stroke, strokeWidth: 2.3, strokeDasharray: draft ? '8 5' : undefined },
-      markerEnd: { type: MarkerType.ArrowClosed, color: stroke },
-      label: !draft && (!live(g, l.from) || !live(g, l.to)) ? '已绑定，未生效' : undefined,
-    }
-  })
+        source,
+        target,
+        sourceHandle: l.from,
+        targetHandle: l.to,
+        type: 'wire',
+        data: {
+          pulse: pulse === linkId(l),
+          change,
+          turn: bottom + (rewire ? 16 : 32 + lane * 12),
+          lane,
+        },
+        style: {
+          stroke,
+          strokeWidth: change ? 4 : 2.3,
+          strokeDasharray:
+            change === 'added' ? `${8 / Math.min(1, zoom)} ${5 / Math.min(1, zoom)}` : undefined,
+        },
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: stroke,
+          width: change ? 7 : 10,
+          height: change ? 7 : 10,
+        },
+        label:
+          change === 'inactive'
+            ? '将失效'
+            : !change && (!live(g, l.from) || !live(g, l.to))
+              ? '已绑定，未生效'
+              : undefined,
+      }
+    },
+  )
   function saveView() {
     layout.update({ viewport: flow.getViewport(), nodes: coords })
   }
@@ -350,7 +447,18 @@ function Board({ host, g, layout, title, focus, open }: Props) {
               返回目录
             </button>
             {preview ? (
-              <Preview host={host} plan={preview} onRebase={setRebased} cancel={clear} done={done} />
+              <>
+                <h2>变更预览</h2>
+                <Preview
+                  host={host}
+                  plan={preview}
+                  compact={!!after && !outside}
+                  onImpact={setImpact}
+                  onRebase={(base) => setPreview({ ...preview, base })}
+                  cancel={cancelPlan}
+                  done={done}
+                />
+              </>
             ) : start ? (
               <div className="stack candidates">
                 <h2>{replace ? '改接' : '选择端口'}</h2>
@@ -393,7 +501,7 @@ function Board({ host, g, layout, title, focus, open }: Props) {
             )}
           </div>
         )}
-        <div className="board">
+        <div className="board" ref={board}>
           <ReactFlow
             nodes={nodes}
             edges={edges}
@@ -419,6 +527,7 @@ function Board({ host, g, layout, title, focus, open }: Props) {
             }}
             onEdgeClick={(_, e) => inspect(e.source, { from: e.sourceHandle!, to: e.targetHandle! })}
             onConnectStart={(_, p) => {
+              setPulse(undefined)
               cancelled.current = false
               pull(true)
               setStart(p.handleId ?? undefined)
@@ -430,12 +539,22 @@ function Board({ host, g, layout, title, focus, open }: Props) {
               if (cancelled.current) return
               const a = c.fromHandle?.id,
                 b = c.toHandle?.id
-              if (a && b) connect(a, b)
-              else if (!b) {
+              if (a && b && c.isValid) connect(a, b)
+              else if (a && b) {
+                setStart(a)
+                tell(mismatch(g, ports, a, b, replace))
+              } else if (!b) {
                 setStart(undefined)
                 tell('')
               }
             }}
+            connectionRadius={22 / zoom}
+            isValidConnection={(c) =>
+              !!c.sourceHandle &&
+              !!c.targetHandle &&
+              !mismatch(g, ports, c.sourceHandle, c.targetHandle, replace)
+            }
+            connectionLineStyle={{ stroke: '#615ee4', strokeWidth: 3 }}
             connectOnClick={false}
           >
             <Background gap={20} size={1} color="#c3cbe3" />
@@ -461,6 +580,11 @@ function Board({ host, g, layout, title, focus, open }: Props) {
             <div className="hint actions" role="status">
               {hint}
               {active && <button onClick={() => open(active.id)}>打开{active.label}</button>}
+              {candidate && !wide && (
+                <button disabled={locked} className="primary" onClick={() => state.setItem(candidate)}>
+                  核对安装与授权
+                </button>
+              )}
               {selected && !wide && <button onClick={() => inspect(selected)}>查看详情</button>}
             </div>
           )}

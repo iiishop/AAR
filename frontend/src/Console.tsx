@@ -26,7 +26,15 @@ class Boundary extends Component<{ children: ReactNode }> {
 const href = (id: string) => '#/' + encodeURIComponent(id)
 const rank = (c: Contribution) =>
   c.contract === setting ? 3 : c.renderer === 'plugin-canvas' ? 0 : c.renderer === 'host-status' ? 1 : 2
-function Navigation({ items, route }: { items: Contribution[]; route: string }) {
+function Navigation({
+  items,
+  route,
+  impacted,
+}: {
+  impacted: string[]
+  items: Contribution[]
+  route: string
+}) {
   const visible = items.slice(0, 4)
   const active = items.find((x) => href(x.id) === route)
   if (active && !visible.includes(active)) visible[3] = active
@@ -35,11 +43,13 @@ function Navigation({ items, route }: { items: Contribution[]; route: string }) 
     return (
       <a
         key={c.id}
+        className={impacted.includes(c.id) ? 'atRisk' : undefined}
         href={href(c.id)}
         title={label}
         aria-current={route === href(c.id) ? 'page' : undefined}
       >
         {label}
+        {impacted.includes(c.id) && <small>预览 · 将移除</small>}
       </a>
     )
   }
@@ -48,7 +58,13 @@ function Navigation({ items, route }: { items: Contribution[]; route: string }) 
       {visible.map(link)}
       {items.length > 4 && (
         <details key={route}>
-          <summary>更多</summary>
+          <summary
+            className={
+              items.some((x) => !visible.includes(x) && impacted.includes(x.id)) ? 'atRisk' : undefined
+            }
+          >
+            更多
+          </summary>
           <div>{items.filter((x) => !visible.includes(x)).map(link)}</div>
         </details>
       )}
@@ -92,6 +108,7 @@ function pagePackage(graph: Graph, id: string, pluginId: string) {
   return graph.packages.find((p) => !p.conflict && p.manifest.pluginId === pluginId)
 }
 function Shell({ host }: { host: Host }) {
+  const [impacted, setImpacted] = useState<string[]>([])
   const [hash, setHash] = useState(location.hash)
   const [checking, setChecking] = useState(false)
   const [focus, setFocus] = useState<string>()
@@ -146,7 +163,7 @@ function Shell({ host }: { host: Host }) {
     <>
       <header className="line">
         <Brand />
-        <Navigation route={route} items={items} />
+        <Navigation impacted={impacted} route={route} items={items} />
         <a
           className="restore"
           href="#recovery"
@@ -190,6 +207,7 @@ function Shell({ host }: { host: Host }) {
       ) : null}
       {host.view && (
         <Workspace
+          setImpacted={setImpacted}
           graph={g}
           items={items}
           host={host}
@@ -207,6 +225,7 @@ function Shell({ host }: { host: Host }) {
   )
 }
 function Workspace({
+  setImpacted,
   host,
   graph,
   items,
@@ -216,6 +235,7 @@ function Workspace({
   inspect,
 }: {
   host: Host
+  setImpacted: (ids: string[]) => void
   graph?: Graph | null
   items: Contribution[]
   current?: Contribution
@@ -249,6 +269,7 @@ function Workspace({
         <Boundary key={current.id}>
           <Suspense fallback={<div className="empty">加载画布…</div>}>
             <Canvas
+              setImpacted={setImpacted}
               title={current.label}
               focus={focus}
               g={graph}

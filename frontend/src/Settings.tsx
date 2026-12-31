@@ -196,6 +196,16 @@ export function Settings({
         )}
         {read && (remote || draft) && (
           <form
+            onKeyDown={(e) => {
+              if (
+                (e.ctrlKey || e.metaKey) &&
+                e.key.toLowerCase() === 's' &&
+                !e.nativeEvent.isComposing
+              ) {
+                e.preventDefault()
+                if (!e.repeat) void save()
+              }
+            }}
             onSubmit={(e) => {
               e.preventDefault()
               void save()
@@ -242,6 +252,7 @@ export function Settings({
             <div className="actions">
               <button
                 className="primary"
+                aria-keyshortcuts="Control+s Meta+s"
                 disabled={!write || !draft || !remote || saving || host.busy || host.stale || !!conflict}
               >
                 {saving ? '正在保存' : '保存设置'}

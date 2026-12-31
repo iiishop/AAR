@@ -14,6 +14,7 @@ import {
   FolderSearch,
   RotateCcw,
   TriangleAlert,
+  Unlink,
   Server,
   Puzzle,
 } from 'lucide-react'
@@ -43,6 +44,7 @@ type Data = {
   pkg?: Package
   graph: Graph
   selected: boolean
+  impact: string
   start?: string
   check: (key: string) => string
   pick: (key: string) => void
@@ -117,7 +119,7 @@ export function Card({ data, id }: NodeProps<Node<Data>>) {
     )
   }
   return (
-    <div className={'node ' + (!p ? 'host ' : '') + (selected ? 'selected' : '')}>
+    <div className={'node ' + (!p ? 'host ' : '') + (selected ? 'selected' : '') + ' ' + data.impact}>
       <div className="head actions">
         <div className="logo">{p ? <Puzzle /> : <Server />}</div>
         <div className="name">
@@ -156,6 +158,7 @@ export function Wire(props: EdgeProps) {
   const turn = Number(data?.turn)
   const radius = 16
   const lane = Number(data?.lane ?? 0) * 8
+  const [curve, cx, cy] = getBezierPath(props)
   const path = back
     ? [
         'M',
@@ -192,17 +195,31 @@ export function Wire(props: EdgeProps) {
         'H',
         u,
       ].join(' ')
-    : getBezierPath(props)[0]
+    : curve
   return (
-    <BaseEdge
-      path={path}
-      style={style}
-      markerEnd={markerEnd}
-      interactionWidth={18}
-      label={props.label}
-      labelStyle={{ fontSize: 12, fill: '#8c4a0c' }}
-      labelX={(x + u) / 2}
-      labelY={back ? turn : (y + v) / 2}
-    />
+    <>
+      <BaseEdge
+        path={path}
+        style={style}
+        markerEnd={markerEnd}
+        interactionWidth={18}
+        label={props.label}
+        labelStyle={{ fontSize: 12, fill: '#8c4a0c' }}
+        labelX={(x + u) / 2}
+        labelY={back ? turn : (y + v) / 2}
+      />
+      {data?.pulse ? <path d={path} pathLength={1} className="wireSuccess" aria-hidden="true" /> : null}
+      {data?.change ? <path d={path} pathLength={1} className="wireTrace" aria-hidden="true" /> : null}
+      {data?.change === 'removed' && (
+        <g
+          className="cutMark"
+          transform={`translate(${back ? x + 32 + lane : cx} ${back ? y + 32 : cy})`}
+          pointerEvents="none"
+        >
+          <circle r="18" fill="#fff1f5" stroke="#b53463" strokeWidth="2" />
+          <Unlink x={-11} y={-11} color="#a52650" />
+        </g>
+      )}
+    </>
   )
 }

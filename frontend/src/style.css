@@ -493,9 +493,7 @@ time {
   overflow: auto;
   z-index: 2;
 }
-.wide {
-  width: 352px;
-}
+
 .stack {
   gap: 16px;
   overflow: auto;
@@ -789,9 +787,9 @@ dialog::backdrop {
   overflow: auto;
   scroll-padding: 16px;
 }
-.installer > div:last-child {
+.installer > .choices {
   flex: none;
-  padding: 0 32px;
+  padding: 16px 32px 24px;
 }
 .installer footer {
   margin: 0;
@@ -962,7 +960,7 @@ main.wrap > :is(section:has(> h2):not(:has(button)), .overview) {
   width: 16px;
   height: 16px;
 }
-.packageInfo:not([open]) {
+.packageInfo > summary {
   position: absolute;
   right: 0;
   top: 8px;
@@ -971,7 +969,15 @@ main.wrap > :is(section:has(> h2):not(:has(button)), .overview) {
 .connections summary {
   list-style: none;
 }
+.packageInfo:not([open]) {
+  position: absolute;
+  inset: 0 0 auto auto;
+}
+.packageInfo dl {
+  margin-block: 0;
+}
 .packageInfo summary {
+  white-space: nowrap;
   width: fit-content;
   margin-left: auto;
   padding: 8px 12px;
@@ -985,41 +991,6 @@ main.wrap > :is(section:has(> h2):not(:has(button)), .overview) {
 .packageReview label {
   cursor: pointer;
 }
-.enableChoice {
-  font-size: 16px;
-  font-weight: 500;
-}
-.enableChoice > svg {
-  color: var(--accent);
-}
-.packageReview input {
-  flex: none;
-}
-.enableChoice input[type='checkbox'] {
-  appearance: none;
-  width: 48px;
-  height: 28px;
-  border-radius: 999px;
-  background: #c2ccda;
-  margin: 0 0 0 auto;
-  padding: 4px;
-  cursor: pointer;
-}
-.enableChoice input:checked {
-  background: var(--indigo);
-}
-.enableChoice input:before {
-  content: '';
-  display: block;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: white;
-  transition: transform 300ms ease-in-out;
-}
-.enableChoice input:checked:before {
-  transform: translateX(20px);
-}
 .grantList {
   display: grid;
   gap: 16px;
@@ -1029,7 +1000,7 @@ main.wrap > :is(section:has(> h2):not(:has(button)), .overview) {
   border-radius: 20px;
   padding: 16px;
   flex-wrap: wrap;
-  justify-content: space-between;
+  justify-content: stretch;
   transition: background 300ms;
 }
 .grant:has(:checked) {
@@ -1076,8 +1047,7 @@ main.wrap > :is(section:has(> h2):not(:has(button)), .overview) {
   background: var(--indigo);
   outline: none;
 }
-.consent input:focus-visible,
-.enableChoice input:focus-visible {
+.consent input:focus-visible {
   outline: 3px solid var(--accent);
   outline-offset: 3px;
 }
@@ -1208,4 +1178,115 @@ main.wrap > :is(section:has(> h2):not(:has(button)), .overview) {
 }
 .connections > details {
   padding: 0 12px;
+}
+
+.submits {
+  display: contents;
+}
+.choices > button:first-child {
+  margin-right: auto;
+}
+.reviewBody:focus {
+  outline: none;
+}
+.grant {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.grant .consent {
+  justify-self: end;
+}
+.scopeStatus {
+  justify-self: center;
+  color: var(--accent);
+}
+.port .dot.valid:before {
+  background: var(--mint);
+  box-shadow: 0 0 0 7px #10b98144;
+}
+.node.origin,
+.node.destination,
+.atRisk {
+  outline: 3px solid #d97706;
+  outline-offset: 3px;
+  background: #fff7ed;
+}
+.atRisk small {
+  margin-left: 8px;
+  color: #904407;
+}
+.wireSuccess,
+.wireTrace {
+  pointer-events: none;
+  fill: none;
+  stroke-width: 5;
+  stroke-linecap: round;
+  stroke: #059669;
+}
+.wireTrace {
+  display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .wireSuccess {
+    stroke-dasharray: 0.16 1;
+    animation: travel 850ms ease-in-out both;
+  }
+  .wireTrace {
+    display: block;
+    stroke: #d97706;
+    stroke-dasharray: 0.16 1;
+    animation: travel 500ms ease-out both;
+  }
+  .node.destination {
+    animation: warning 220ms 360ms both;
+  }
+  .atRisk {
+    animation: warning 220ms 510ms both;
+  }
+}
+@keyframes travel {
+  from {
+    stroke-dashoffset: 0.16;
+  }
+  to {
+    stroke-dashoffset: -1;
+  }
+}
+
+@keyframes warning {
+  from {
+    outline-color: transparent;
+    background: var(--mist);
+  }
+}
+
+.cut .track:before,
+.cut .track:after {
+  border-top-style: solid;
+}
+.cutMark svg {
+  width: 22px;
+  height: 22px;
+}
+nav a.atRisk {
+  max-width: 224px;
+}
+.wide > .preview {
+  flex: 0 1 auto;
+}
+.wide:has(.preview) .stack {
+  gap: 12px;
+}
+.board:has(.wireTrace) .port:hover:not(:focus-within) .meta {
+  visibility: hidden;
+}
+.packageInfo dd:has(button) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.packageInfo dd code {
+  flex: 1;
+  min-width: 0;
 }

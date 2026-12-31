@@ -7,9 +7,10 @@ import {
   ChevronDown,
   RotateCcw,
   Cpu,
-  Power,
+  ArrowLeft,
   Check,
 } from 'lucide-react'
+import { startReview, reconcile, plans, choose, effectiveGrants } from './installReview'
 import { permissions } from './capabilities'
 import { Preview } from './Preview'
 import { directory, upload } from './folders'
@@ -131,26 +132,28 @@ export function Installer({
   const dialog = useRef<HTMLDialogElement>(null)
   const { item: opened, manual } = state
   const graph = host.view?.graph
-  const [base, setBase] = useState(graph)
-  // Keep the reviewed file pinned, but derive grant changes from the live graph.
-  const current =
-    opened && 'installed' in opened
-      ? graph?.packages.find(
-          (p) =>
-            p.manifest.pluginId === opened.manifest.pluginId &&
-            p.digest === opened.digest &&
-            !p.conflict,
-        )
-      : undefined
-  const item = current ?? opened
+  const [review, setReview] = useState(() => opened && graph && startReview(opened, graph))
+  const item = review?.item ?? opened
   const installed = item && 'installed' in item && item.installed
-  const same = installed && item.digest === item.installedDigest
-  const [mode, setMode] = useState(same ? 'activate' : 'install')
-  function choose(next: string) {
-    setMode(next)
-    setGrants([])
+  const manage = review?.phase === 'disk_manage'
+  const invalid = review?.phase === 'invalidated'
+  const changed =
+    review &&
+    graph &&
+    (review.reviewGraph.revision !== graph.revision || graph.subjectId !== review.reviewGraph.subjectId)
+  const intent = review?.intent
+  const grants = review?.grants ?? []
+  const locked = host.busy || host.stale || !!changed
+  function select(next: 'activate' | 'trust' | 'install') {
+    if (review && !locked) setReview(choose(review, next))
   }
-  const [grants, setGrants] = useState<string[]>([])
+  useEffect(() => {
+    const body = dialog.current?.querySelector<HTMLElement>('.reviewBody')
+    if (body) {
+      body.scrollTop = 0
+      body.focus({ preventScroll: true })
+    }
+  }, [intent, changed])
   const [cleanup, setCleanup] = useState('')
   const cleaning = useRef(false)
   const stageId = item && 'stageId' in item ? item.stageId : undefined
@@ -184,14 +187,16 @@ export function Installer({
     }
   }, [])
   const m = item?.manifest
-  const authorized = mode !== 'install'
   const groups = m ? permissions(m) : []
-  const prior = installed ? item.grants : []
+  const prior = item && !invalid && !changed ? effectiveGrants(item) : []
+  const single = groups.length === 1 && intent === 'activate'
   function delta(key: string) {
     if (prior.includes(key)) return grants.includes(key) ? '已授权' : '撤回'
-    return installed && grants.includes(key) ? '新增' : ''
+    if (!item || !('trusted' in item) || !item.trusted) return installed ? '需重新授权' : '需授权'
+    return grants.includes(key) ? '新增' : ''
   }
-  const blocked = !!m && mode === 'activate' && m.permissions.length > 0 && !grants.length
+  const blocked = intent === 'activate' && groups.length > 0 && !grants.length
+  const unavailable = cleanup || invalid || !graph || !review
   return (
     <dialog
       aria-label={m?.name ?? '手动放入目录'}
@@ -203,7 +208,7 @@ export function Installer({
         void close()
       }}
     >
-      <div className="reviewBody">
+      <div className="reviewBody" tabIndex={-1}>
         {host.stale && (
           <aside role="alert">
             已断线，操作结果待核对。<button onClick={() => host.run()}>重新连接</button>
@@ -212,9 +217,7 @@ export function Installer({
         {manual ? (
           <>
             <h2>手动放入目录</h2>
-            <p>
-              将完整包复制到下列目录的独立子目录中，等待自动发现或重新扫描，然后点击目录中的插件核对安装。
-            </p>
+            <p>将完整插件文件夹复制到此目录，等待发现或重新扫描。</p>
             <Copy value={host.view!.status.pluginsPath} />
             <footer className="actions">
               <button onClick={() => close()}>关闭</button>
@@ -263,9 +266,13 @@ export function Installer({
                     <dd>{m.pluginId}</dd>
                     <dt>目标位置</dt>
                     <dd>
-                      {'targetPath' in item
-                        ? item.targetPath
-                        : host.view!.status.pluginsPath + '/' + item.relativePath}
+                      <Copy
+                        value={
+                          'targetPath' in item
+                            ? item.targetPath
+                            : host.view!.status.pluginsPath + '/' + item.relativePath
+                        }
+                      />
                     </dd>
                     <dt>SHA-256</dt>
                     <dd>
@@ -283,6 +290,16 @@ export function Installer({
                         </dd>
                       </div>
                     ))}
+                    {!invalid &&
+                      !changed &&
+                      'trusted' in item &&
+                      !item.trusted &&
+                      item.grants.length > 0 && (
+                        <>
+                          <dt>历史授权（不延续）</dt>
+                          <dd>{item.grants.join('、')}</dd>
+                        </>
+                      )}
                     {prior.length > 0 && (
                       <>
                         <dt>当前授权</dt>
@@ -291,9 +308,9 @@ export function Installer({
                     )}
                   </dl>
                 </details>
-                {!item.conflict && (
+                {!unavailable && !changed && (
                   <>
-                    {installed && !same && (
+                    {installed && !manage && (
                       <aside>替换 {item.installedVersion} · 摘要已变，请核对来源和权限</aside>
                     )}
                     {m.runtime !== 'declarative' && (
@@ -310,134 +327,143 @@ export function Installer({
                         </div>
                       </aside>
                     )}
-                    {same ? (
-                      <div className="actions">
-                        {Object.entries({ activate: '授权并启用', trust: '仅调整授权' }).map(
-                          ([key, label]) => (
-                            <label key={key}>
-                              <input
-                                type="radio"
-                                name="mode"
-                                checked={mode === key}
-                                disabled={host.busy}
-                                onChange={() => choose(key)}
-                              />
-                              {label}
-                            </label>
-                          ),
-                        )}
-                      </div>
-                    ) : (
-                      <label className="enableChoice">
-                        <Power />
-                        安装后启用
-                        <input
-                          type="checkbox"
-                          aria-label="安装后启用"
-                          checked={authorized}
-                          disabled={host.busy}
-                          onChange={(e) => choose(e.target.checked ? 'activate' : 'install')}
-                        />
-                      </label>
+                    {!intent && (
+                      <aside role="status">
+                        {manage
+                          ? 'enabled' in item && item.enabled
+                            ? '已在其他窗口安装并启用'
+                            : '已在其他窗口安装'
+                          : '当前版本尚未安装'}
+                      </aside>
                     )}
-                    {authorized && groups.length > 0 && (
+                    {(intent === 'activate' || intent === 'trust') && groups.length > 0 && (
                       <div className="grantList">
-                        {groups.map(({ key, label, combined, items, name }) => (
-                          <label key={key} className="grant">
-                            <span className="scopes" aria-hidden="true">
-                              {items.map(({ icon: Icon, short }) => (
-                                <span key={short}>
-                                  <Icon />
-                                  {short}
-                                </span>
-                              ))}
-                            </span>
-                            <span className="consent">
-                              <input
-                                type="checkbox"
-                                aria-label={(combined ? '一并允许' : '允许') + label + delta(key)}
-                                disabled={host.busy}
-                                checked={grants.includes(key)}
-                                onChange={(e) =>
-                                  setGrants(
-                                    e.target.checked
-                                      ? [...grants, key]
-                                      : grants.filter((x) => x !== key),
-                                  )
-                                }
-                              />
-                              <Check aria-hidden="true" />
-                              <b>
-                                {name}
-                                {combined ? '一并允许' : '允许'}
-                              </b>
-                              {delta(key) && (
-                                <span className={delta(key) === '撤回' ? 'error' : 'ok'}>
-                                  {delta(key)}
-                                </span>
+                        {groups.map(({ key, label, combined, items, name }) => {
+                          const status = delta(key)
+                          return (
+                            <div key={key} className="grant">
+                              <div className="scopes" aria-label={label}>
+                                {items.map(({ icon: Icon, short }) => (
+                                  <span key={short}>
+                                    <Icon />
+                                    {short}
+                                  </span>
+                                ))}
+                              </div>
+                              {single ? (
+                                installed && <strong className="scopeStatus">{status}</strong>
+                              ) : (
+                                <label className="consent">
+                                  <input
+                                    type="checkbox"
+                                    aria-label={(combined ? '一并允许' : '允许') + label + status}
+                                    disabled={locked}
+                                    checked={grants.includes(key)}
+                                    onChange={(e) =>
+                                      setReview({
+                                        ...review,
+                                        grants: e.target.checked
+                                          ? [...grants, key]
+                                          : grants.filter((x) => x !== key),
+                                      })
+                                    }
+                                  />
+                                  <Check aria-hidden="true" />
+                                  <b>
+                                    {name}
+                                    {combined ? '一并允许' : '允许'}
+                                  </b>
+                                  {status && (
+                                    <span className={status === '撤回' ? 'error' : 'ok'}>{status}</span>
+                                  )}
+                                </label>
                               )}
-                            </span>
-                          </label>
-                        ))}
+                            </div>
+                          )
+                        })}
                       </div>
                     )}
                   </>
                 )}
               </div>
-              {cleanup || item.conflict || !base || !graph ? (
-                <>
-                  <aside role="alert">
-                    {cleanup ||
-                      (item.conflict ? '插件标识或目标目录已存在，无法覆盖原包' : '插件服务不可用')}
-                  </aside>
-                  <footer className="actions">
-                    <button onClick={() => close()}>{cleanup ? '重试清理' : '取消'}</button>
-                    {item.conflict && <button onClick={() => close(m.pluginId)}>定位原包</button>}
-                  </footer>
-                </>
+              {unavailable ? (
+                <aside role="alert">
+                  {cleanup ||
+                    (item.conflict
+                      ? '插件标识或目标目录已存在，无法覆盖原包'
+                      : invalid
+                        ? '包已变化或不可用，请重新打开'
+                        : '插件服务不可用')}
+                </aside>
+              ) : changed ? (
+                <aside role="status">
+                  装配已更新 · r{review.reviewGraph.revision} → r{graph.revision}
+                </aside>
               ) : (
-                <Preview
-                  key={JSON.stringify([mode, grants])}
-                  footerTarget={actions}
-                  onRebase={() => setBase(graph)}
-                  blocked={blocked}
-                  host={host}
-                  plan={{
-                    base,
-                    title:
-                      mode === 'activate'
-                        ? same
-                          ? '授权并启用'
-                          : '安装并启用'
-                        : mode === 'trust'
-                          ? grants.length
-                            ? '替换授权'
-                            : '清空授权'
-                          : '仅安装',
-                    actions: [
-                      {
-                        kind: mode,
-                        stageId,
-                        digest: item.digest,
-                        pluginId: m.pluginId,
-                        grants: authorized ? grants : undefined,
-                      },
-                      // Disk installs can recover a historical trust record. Disable atomically.
-                      ...(!authorized && !stageId ? [{ kind: 'disable', pluginId: m.pluginId }] : []),
-                    ],
-                  }}
-                  cancel={() => close()}
-                  done={(added) => {
-                    state.setItem(undefined)
-                    done(added)
-                  }}
-                />
+                plans(review).map((plan) => (
+                  <Preview
+                    key={JSON.stringify([plan.base.revision, plan.actions])}
+                    footerTarget={actions}
+                    onRebase={(next) => setReview(reconcile(review, next))}
+                    blocked={blocked}
+                    host={host}
+                    plan={plan}
+                    cancel={() => close()}
+                    done={(added) => {
+                      state.setItem(undefined)
+                      done(added)
+                    }}
+                  />
+                ))
               )}
             </>
           )
         )}
       </div>
-      <div ref={setActions} />
+      {!manual && item && (
+        <footer className="actions choices">
+          <button disabled={host.busy} onClick={() => close()}>
+            {cleanup ? '重试清理' : '取消'}
+          </button>
+          {item.conflict && !cleanup && (
+            <button onClick={() => close(item.manifest.pluginId)}>定位原包</button>
+          )}
+          {!unavailable &&
+            (changed ? (
+              <button
+                disabled={host.busy || host.stale}
+                onClick={() => setReview(reconcile(review, graph))}
+              >
+                按最新装配重新预检
+              </button>
+            ) : (
+              <>
+                {manage && groups.length > 0 && intent !== 'trust' && (
+                  <button disabled={locked} onClick={() => select('trust')}>
+                    仅调整授权
+                  </button>
+                )}
+                {!intent && (
+                  <button disabled={locked} onClick={() => select(manage ? 'activate' : 'install')}>
+                    {manage ? '管理启用权限' : '查看安装选项'}
+                  </button>
+                )}
+                {(intent === 'trust' || (!manage && intent === 'activate')) && (
+                  <button disabled={locked} onClick={() => select(manage ? 'activate' : 'install')}>
+                    <ArrowLeft />
+                    返回
+                  </button>
+                )}
+                <div className="submits" ref={setActions} />
+                {intent === 'install' && groups.length > 0 && (
+                  <button className="primary" disabled={locked} onClick={() => select('activate')}>
+                    安装并启用
+                  </button>
+                )}
+              </>
+            ))}
+        </footer>
+      )}
     </dialog>
   )
 }
