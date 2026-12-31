@@ -30,7 +30,7 @@ import { portDisplay } from './capabilities'
 import { routeWires } from './routing'
 import { wireChanges } from './wireChanges'
 import { Card, Wire, Flag } from './Nodes'
-import { Directory, Details, directoryRows } from './Directory'
+import { Directory, Details, directoryRows, useDirectoryReturn } from './Directory'
 import { ImportButtons, Installer, useImport } from './Install'
 import { Preview, pages, type Plan } from './Preview'
 import type { Host } from './useHost'
@@ -65,8 +65,7 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
   const rows = useMemo(() => directoryRows(g), [g])
   const row = rows.find((r) => r.id === selection)
   const selected = row && !row.missing && !row.diagnostic ? row.id : undefined
-  const rail = useRef<HTMLDivElement>(null)
-  const revealRow = useRef(false)
+  const directory = useDirectoryReturn()
   const resumeButton = useRef<{ index: number; label: string | null }>({ index: -1, label: null })
   const [target, aim] = useState<string>()
   const [unavailable, fail] = useState(false)
@@ -116,7 +115,6 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
   const [measurements, measure] = useState<Record<string, Node['measured']>>({})
   const active = host.view?.ports?.contributions.find((x) => x.id === added)
   const locked = host.busy || host.stale
-  const priorFocus = useRef<HTMLElement | null>(null)
   const back = useRef<HTMLButtonElement>(null)
   function fit() {
     return flow.fitView({
@@ -142,7 +140,6 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
     select(id)
     setAdded(undefined)
     tell('')
-    priorFocus.current = null
     if (rows.some((r) => r.id === id && !r.missing && !r.diagnostic)) aim(id)
   }
   // A request expires on selection change, manual navigation or loss of the node.
@@ -201,7 +198,7 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
       consumed.current = focus
       locate(focus)
       show(focus)
-      revealRow.current = true
+      directory.revealOnReturn(focus)
     }
   }, [focus, initialized])
   function clear() {
@@ -219,8 +216,8 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
   function inspect(id: string, l?: Link, fromDirectory = false) {
     if (preview || state.loading) return
     stopMove()
-    priorFocus.current = null
-    revealRow.current = !fromDirectory
+    if (fromDirectory) directory.freezeRail()
+    else directory.revealOnReturn(id)
     select(id)
     show(id)
     setLine(l)
@@ -282,7 +279,7 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
   function pick(key: string) {
     if (preview || locked || state.loading) return
     setPulse(undefined)
-    if (!start && !detail) priorFocus.current = document.activeElement as HTMLElement
+    if (!start && !detail) directory.freezePort()
     if (start === key) {
       clear()
       return
@@ -333,17 +330,7 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
       else back.current?.focus({ preventScroll: true })
       return
     }
-    const item = rail.current?.querySelector<HTMLElement>(
-      revealRow.current ? '.leaf[aria-current=true]' : '.leaf[tabindex="0"]',
-    )
-    const destination =
-      priorFocus.current?.isConnected && priorFocus.current !== document.body
-        ? priorFocus.current
-        : (item ?? rail.current?.querySelector<HTMLElement>('input[type=search]'))
-    destination?.focus({ preventScroll: true })
-    if (destination === item) item?.scrollIntoView?.({ block: 'nearest' })
-    priorFocus.current = null
-    revealRow.current = false
+    directory.restore()
   }, [mode])
   const original = useRef<string | undefined>(undefined)
   function locateOriginal(id: string) {
@@ -355,11 +342,7 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
     if (state.item || !original.current) return
     const id = original.current
     original.current = undefined
-    const item = rail.current?.querySelector<HTMLElement>('.leaf[aria-current=true]')
-    if (item?.dataset.id === id) {
-      item.focus({ preventScroll: true })
-      item.scrollIntoView({ block: 'nearest' })
-    }
+    directory.reveal(id)
   }, [state.item])
   const internal = useRef(false)
   const accepting = !wide && !locked && !state.manual && !state.item && !state.loading && !pulling
@@ -634,7 +617,16 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
             </div>
           </div>
         )}
-        <div ref={rail} className="rail directory" hidden={wide}>
+        <div
+          ref={directory.rail}
+          className="rail directory"
+          hidden={wide}
+          onFocusCapture={(e) => directory.remember(e.target)}
+          onClickCapture={(e) => {
+            const row = (e.target as Element).closest<HTMLElement>('.leaf')
+            if (row) directory.remember(row)
+          }}
+        >
           <Directory
             rows={rows}
             feedback={state.progress}
@@ -749,6 +741,7 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
               inspect(e.source, { from: e.sourceHandle!, to: e.targetHandle! })
             }
             onConnectStart={(_, p) => {
+              if (!detail) directory.freezePort()
               setPulse(undefined)
               cancelled.current = false
               pull(true)

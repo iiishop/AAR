@@ -130,6 +130,112 @@ function Path({ path }: { path?: string }) {
   )
 }
 
+type RowFocus = { kind: 'row'; id: string; index: number; view: string }
+type RailFocus = RowFocus | { kind: 'control'; element: HTMLElement }
+type SavedRow = RowFocus & { wasVisible: boolean }
+type ReturnPlan =
+  | SavedRow
+  | { kind: 'control'; element: HTMLElement; fallback?: SavedRow }
+  | { kind: 'canvas-control'; element: HTMLElement }
+  | { kind: 'reveal-selected'; id: string }
+
+function fullyVisible(box: HTMLElement, row: HTMLElement) {
+  const top = row.offsetTop - box.scrollTop
+  return top >= 0 && top + row.offsetHeight <= box.clientHeight
+}
+
+function rowButtons(box: HTMLElement) {
+  return Array.from(box.querySelectorAll<HTMLButtonElement>('.leaf'))
+}
+
+// Keep the last real rail focus separate from the keyboard tab stop and selection.
+// The hint takes focus before its click, and wheel scrolling never moves focus.
+export function useDirectoryReturn() {
+  const rail = useRef<HTMLDivElement>(null)
+  const lastRailFocus = useRef<RailFocus | undefined>(undefined)
+  const returnPlan = useRef<ReturnPlan | undefined>(undefined)
+  function rowFocus(box: HTMLElement, el: HTMLElement): RowFocus {
+    return {
+      kind: 'row',
+      id: el.dataset.id!,
+      index: rowButtons(box).indexOf(el as HTMLButtonElement),
+      view: box.dataset.view!,
+    }
+  }
+  function remember(element: HTMLElement) {
+    const box = rail.current?.querySelector<HTMLElement>('.tree')
+    if (!box || !rail.current?.contains(element)) return
+    lastRailFocus.current = element.matches('.leaf')
+      ? rowFocus(box, element)
+      : { kind: 'control', element }
+  }
+  function freezeRail() {
+    const box = rail.current!.querySelector<HTMLElement>('.tree')!
+    if (document.activeElement instanceof HTMLElement) remember(document.activeElement)
+    const last = lastRailFocus.current
+    returnPlan.current = undefined
+    if (!last) return
+    const id =
+      last.kind === 'row' ? last.id : last.element.closest('.problem')?.getAttribute('data-id')
+    const el = id && rowButtons(box).find((b) => b.dataset.id === id)
+    const saved = el ? { ...rowFocus(box, el), wasVisible: fullyVisible(box, el) } : undefined
+    if (last.kind === 'control') returnPlan.current = { ...last, fallback: saved }
+    else if (last.view === box.dataset.view)
+      returnPlan.current = saved ?? { ...last, wasVisible: false }
+  }
+  function freezePort() {
+    const element = document.activeElement
+    returnPlan.current =
+      element instanceof HTMLElement && element !== document.body
+        ? { kind: 'canvas-control', element }
+        : undefined
+  }
+  function revealOnReturn(id: string) {
+    returnPlan.current = { kind: 'reveal-selected', id }
+  }
+  function reveal(id: string) {
+    const box = rail.current?.querySelector<HTMLElement>('.tree')
+    const item = box && rowButtons(box).find((b) => b.dataset.id === id)
+    item?.focus({ preventScroll: true })
+    item?.scrollIntoView?.({ block: 'nearest' })
+    return !!item
+  }
+  // Called by the parent layout effect after List has restored its scroll anchor.
+  function restore() {
+    const plan = returnPlan.current
+    returnPlan.current = undefined
+    if (plan?.kind === 'control' || plan?.kind === 'canvas-control') {
+      if (
+        plan.element.isConnected &&
+        !plan.element.matches(':disabled') &&
+        !plan.element.closest('[hidden]')
+      ) {
+        plan.element.focus({ preventScroll: true })
+        return
+      }
+    }
+    if (plan?.kind === 'reveal-selected' && reveal(plan.id)) return
+    const row = plan?.kind === 'row' ? plan : plan?.kind === 'control' ? plan.fallback : undefined
+    const box = rail.current?.querySelector<HTMLElement>('.tree')
+    if (row && box && box.dataset.view === row.view) {
+      const buttons = rowButtons(box)
+      const target =
+        buttons.find((b) => b.dataset.id === row.id) ??
+        buttons[Math.min(row.index, buttons.length - 1)]
+      if (target) {
+        target.focus({ preventScroll: true })
+        if (row.wasVisible && !fullyVisible(box, target))
+          target.scrollIntoView?.({ block: 'nearest' })
+        return
+      }
+    }
+    rail.current
+      ?.querySelector<HTMLInputElement>('input[type=search]')
+      ?.focus({ preventScroll: true })
+  }
+  return { rail, remember, freezeRail, freezePort, revealOnReturn, restore, reveal }
+}
+
 type ListProps = {
   feedback: string
   view: string
@@ -144,7 +250,7 @@ class List extends Component<ListProps> {
   box = createRef<HTMLDivElement>()
   positions = new Map<string, Anchor>()
   buttons() {
-    return Array.from(this.box.current!.querySelectorAll<HTMLButtonElement>('.leaf'))
+    return rowButtons(this.box.current!)
   }
   getSnapshotBeforeUpdate(prev: ListProps) {
     if (
@@ -174,10 +280,9 @@ class List extends Component<ListProps> {
     }
     const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
     const focused = buttons[index]
-    const y = focused?.offsetTop - box.scrollTop
     return {
       index,
-      wasVisible: !!focused && y >= 0 && y + focused.offsetHeight <= box.clientHeight,
+      wasVisible: !!focused && fullyVisible(box, focused),
     }
   }
   componentDidUpdate(
@@ -204,16 +309,18 @@ class List extends Component<ListProps> {
     }
     if (wasVisible && box.contains(document.activeElement)) {
       const active = document.activeElement as HTMLElement
-      if (
-        active.offsetTop < box.scrollTop ||
-        active.offsetTop + active.offsetHeight > box.scrollTop + box.clientHeight
-      )
-        active.scrollIntoView?.({ block: 'nearest' })
+      if (!fullyVisible(box, active)) active.scrollIntoView?.({ block: 'nearest' })
     }
   }
   render() {
     return (
-      <div className="tree" ref={this.box} role="group" aria-label="目录条目">
+      <div
+        className="tree"
+        data-view={this.props.view}
+        ref={this.box}
+        role="group"
+        aria-label="目录条目"
+      >
         {this.props.children}
       </div>
     )
@@ -493,7 +600,7 @@ export function Directory({
         </div>
       )}
       {recovery && (
-        <div className="problem">
+        <div className="problem" data-id={current.id}>
           <div className="reason" tabIndex={0}>
             <strong>
               <bdi>{current.title}</bdi> · 未在画布上

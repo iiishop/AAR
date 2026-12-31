@@ -363,3 +363,127 @@ it('reveals the matching original after staged conflict cleanup without clearing
   expect(document.activeElement).toBe(original)
   expect(original.getAttribute('aria-current')).toBe('true')
 })
+
+const many = {
+  ...graph,
+  packages: Array.from({ length: 28 }, (_, i) =>
+    pkg('team.test' + (i + 10), 'team/dept/' + (i + 10)),
+  ),
+}
+
+function openFromHint() {
+  const inspect = button('查看详情')
+  inspect.focus()
+  fireEvent.click(inspect)
+}
+
+it.each(['wheel', 'End'])(
+  'restores the last page independently of selection after %s',
+  (method) => {
+    render(board(many))
+    query('team\\dept')
+    const first = button(/team.test10/),
+      last = button(/team.test37/),
+      box = tree()
+    const reveal = vi.fn()
+    Object.defineProperty(box, 'clientHeight', { value: 516 })
+    Object.defineProperties(first, {
+      offsetTop: { value: 28 },
+      offsetHeight: { value: 56 },
+      scrollIntoView: { value: reveal },
+    })
+    Object.defineProperties(last, {
+      offsetTop: { value: 1540 },
+      offsetHeight: { value: 56 },
+      scrollIntoView: { value: reveal },
+    })
+    first.focus()
+    fireEvent.click(first)
+    if (method === 'End') fireEvent.keyDown(first, { key: 'End' })
+    else fireEvent.wheel(box, { deltaY: 1600 })
+    box.scrollTop = 1080
+    reveal.mockClear()
+    openFromHint()
+    box.scrollTop = 0
+    fireEvent.click(button('返回目录'))
+    expect(box.scrollTop).toBe(1080)
+    expect(document.activeElement).toBe(method === 'End' ? last : first)
+    expect(first.getAttribute('aria-current')).toBe('true')
+    expect(search().value).toBe('team\\dept')
+    expect(reveal).not.toHaveBeenCalled()
+  },
+)
+
+it('returns to the search field when it filtered out the selection', () => {
+  render(board(many))
+  fireEvent.click(button(/team.test12/))
+  search().focus()
+  query('team.test3')
+  openFromHint()
+  fireEvent.click(button('返回目录'))
+  expect(document.activeElement).toBe(search())
+  expect(search().value).toBe('team.test3')
+  expect(button(/team.test30/).hasAttribute('aria-current')).toBe(false)
+  query('')
+  expect(button(/team.test12/).getAttribute('aria-current')).toBe('true')
+})
+
+it('returns to row 21 without selecting it if row 20 disappears during inspection', () => {
+  const { rerender } = render(board(many))
+  query('team/dept')
+  fireEvent.click(button(/team.test20/))
+  openFromHint()
+  rerender(
+    board({
+      ...many,
+      revision: 2,
+      packages: many.packages.filter((p) => p.manifest.pluginId !== 'team.test20'),
+    }),
+  )
+  fireEvent.click(button('返回目录'))
+  expect(document.activeElement).toBe(button(/team.test21/))
+  expect(tree().querySelector('[aria-current=true]')).toBeNull()
+})
+
+it('restores the actual recovery control, falling back to its row after recovery', () => {
+  const { rerender } = render(board())
+  fireEvent.click(button(/lost/))
+  const inspect = button('查看详情')
+  inspect.focus()
+  fireEvent.click(inspect)
+  fireEvent.click(button('返回目录'))
+  expect(document.activeElement).toBe(inspect)
+  fireEvent.click(inspect)
+  rerender(
+    board({
+      ...graph,
+      revision: 2,
+      absent: [],
+      packages: [pkg('lost', 'back'), ...graph.packages],
+    }),
+  )
+  fireEvent.click(button('返回目录'))
+  expect(document.activeElement).toBe(button(/记录 · lost/))
+})
+
+it('adjusts a previously visible row only when the restored viewport clips it', () => {
+  render(board())
+  query('team')
+  const box = tree(),
+    last = button(/记录 · two/)
+  let height = 100
+  Object.defineProperty(box, 'clientHeight', { get: () => height })
+  const reveal = vi.fn()
+  Object.defineProperties(last, {
+    offsetTop: { value: 44 },
+    offsetHeight: { value: 56 },
+    scrollIntoView: { value: reveal },
+  })
+  last.focus()
+  fireEvent.click(last)
+  openFromHint()
+  height = 80
+  fireEvent.click(button('返回目录'))
+  expect(document.activeElement).toBe(last)
+  expect(reveal).toHaveBeenCalledWith({ block: 'nearest' })
+})
