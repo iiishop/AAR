@@ -100,7 +100,7 @@ public class ManagementTests : IDisposable
         Directory.CreateDirectory(Plugins);
         Assert.True((await Post("/api/host/rescan", new {}))["pluginsDirectoryExists"]!.GetValue<bool>());
         var ports = await Get("/api/ports/console");
-        Assert.Equal(4, ports["ports"]!.AsArray().Count);
+        Assert.Equal(6, ports["ports"]!.AsArray().Count);
         Assert.Empty(ports["contributions"]!.AsArray());
         foreach (var action in new[] { "query", "command" })
             await Post("/api/ports/" + action, new { target = "missing", operation = "test" }, 404);

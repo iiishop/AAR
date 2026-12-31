@@ -50,7 +50,11 @@ function initialize(message) {
       reload: () => rpc('settings.reload'),
       save: () => rpc('settings.save'),
     },
+    panel: { setDirty: dirty => send({ type: 'aar:dirty', dirty: dirty === true }) },
     navigation: {
+      openContribution: id => rpc('navigation.openContribution', { id }),
+      openRecovery: () => rpc('navigation.openRecovery'),
+      reviewPlugin: pluginId => rpc('navigation.reviewPlugin', { pluginId }),
       inspectPlugin: () => rpc('navigation.inspectPlugin'),
       requestFocusRecovery: () => rpc('navigation.requestFocusRecovery'),
     },
@@ -64,7 +68,7 @@ function initialize(message) {
       if (!request) return
       pending.delete(data.id)
       if (data.ok) request.resolve(data.result)
-      else request.reject(data.error)
+      else request.reject(data.details ? Object.assign(new Error(data.error), { details: data.details }) : data.error)
     } else if (data?.type === 'aar:event') {
       const event = data.event
       if (event.type === 'settings-state') settings = event.state

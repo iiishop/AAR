@@ -64,22 +64,15 @@ app.MapPost("/api/auth/logout", sessions.Logout);
 app.MapGet("/api/host/status", () => host.Status());
 app.MapPost("/api/host/rescan", () => host.Status(true));
 app.MapGet("/api/host/config", () => store.Read().Config ?? throw new HostError(503, "config_unavailable"));
-app.MapPost("/api/host/config", (Save save) =>
-    store.Publish("save", save, current => current with { Credentials = save.Credentials }));
-app.MapPost("/api/host/safe-mode", (Mode mode) =>
-{
-    var config = store.Publish("mode", mode, current => current with { SafeMode = mode.Enabled });
-    host.Refresh();
-    return config;
-});
-app.MapPost("/api/host/recovery/restore-last-good", (Change change) =>
-    store.Publish("restore", change, current => current));
+app.MapPost("/api/host/config", host.SaveCredentials);
+app.MapPost("/api/host/safe-mode", host.SetSafeMode);
+app.MapPost("/api/host/recovery/restore-last-good", host.Restore);
 app.MapPost("/api/host/recovery/rebuild-storage", (Confirmation body) => host.Rebuild(body.Confirm));
 app.MapGet("/api/host/panels", host.Panels);
 app.MapPost("/api/host/panels/{panelId}/enable", (string panelId, Change change) => host.Toggle(Uri.UnescapeDataString(panelId), true, change));
 app.MapPost("/api/host/panels/{panelId}/disable", (string panelId, Change change) => host.Toggle(Uri.UnescapeDataString(panelId), false, change));
 app.MapPost("/api/ports/ui-launch", plugins.LaunchUi);
-app.MapPost("/api/ports/ui-call", plugins.CallUi);
+app.MapPost("/api/ports/ui-call", host.CallUi);
 app.MapDelete("/api/ports/ui-launch/{launchToken}", plugins.CloseUi);
 app.MapGet("/api/plugin-ui/{launchToken}/{**assetPath}", plugins.AssetUi)
     .WithMetadata(new AdminSessions.PublicRoute());

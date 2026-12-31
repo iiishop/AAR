@@ -8,7 +8,7 @@ public record PluginPort(string Id, string Direction, string Contract, string Ve
     bool StartupDependency = false, bool AutoConnect = true, SettingsPage? Page = null,
     PanelDescriptor? Panel = null);
 public record PanelDescriptor(string Title, string Renderer = "declarative", string? Description = null,
-    PanelSection[]? Sections = null, UiBundle? Ui = null);
+    PanelSection[]? Sections = null, UiBundle? Ui = null, int? Order = null);
 public record PanelSection(string Title, string Text);
 public record SettingsPage(string Title, Setting[] Fields, UiBundle? Ui = null);
 public record UiBundle(string Entry, string[]? Styles = null, string? Root = null);

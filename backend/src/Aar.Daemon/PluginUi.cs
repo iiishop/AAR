@@ -104,8 +104,8 @@ internal sealed partial class PluginHost
         }
     }
 
-    IResult WithUi(string token, AdminSessions.Session? owner,
-        Func<UiLaunch, AssemblyGraph, AssemblyState, IResult> run)
+    T WithUi<T>(string token, AdminSessions.Session? owner,
+        Func<UiLaunch, AssemblyGraph, AssemblyState, T> run) where T : class
     {
         lock (gate)
         {
@@ -116,7 +116,7 @@ internal sealed partial class PluginHost
                 store.UiLaunches.TryRemove(token, out _);
                 throw;
             }
-            return (IResult)store.Plugins((id, state) =>
+            return (T)store.Plugins((id, state) =>
             {
                 var launch = LookupUi(token, owner);
                 var graph = new AssemblyGraph(packages, state, loaded, []);

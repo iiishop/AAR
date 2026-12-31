@@ -5,7 +5,10 @@
   "source": "AAR",
   "runtime": "declarative",
   "permissions": [
-    "use"
+    "use",
+    "ui.execute",
+    "host.status.read",
+    "host.status.manage"
   ],
   "parts": [
     {
@@ -22,8 +25,38 @@
           "version": "1.0.0",
           "panel": {
             "title": "宿主状态",
-            "renderer": "host-status"
+            "renderer": "plugin-ui",
+            "order": 20,
+            "ui": {
+              "root": "ui",
+              "entry": "main.mjs",
+              "styles": [
+                "style.css"
+              ]
+            }
           }
+        },
+        {
+          "id": "statusQuery",
+          "direction": "input",
+          "contract": "Host.Status.Query",
+          "version": "^1.0.0",
+          "interaction": "query",
+          "scope": "local",
+          "permission": "host.status.read",
+          "min": 1,
+          "max": 1
+        },
+        {
+          "id": "statusCommand",
+          "direction": "input",
+          "contract": "Host.Status.Command",
+          "version": "^1.0.0",
+          "interaction": "command",
+          "scope": "local",
+          "permission": "host.status.manage",
+          "min": 0,
+          "max": 1
         }
       ]
     }

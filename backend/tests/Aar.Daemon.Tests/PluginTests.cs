@@ -27,7 +27,7 @@ public partial class PluginTests : IDisposable
         Directory.Delete(root, true);
     }
 
-    void Start(string token = Token)
+    void Start(string token = Token, string? distribution = null)
     {
         client?.Dispose();
         factory?.Dispose();
@@ -36,6 +36,7 @@ public partial class PluginTests : IDisposable
             b.UseSetting("AAR_DATA_DIR", root);
             b.UseSetting("AAR_PLUGINS_DIR", Plugins);
             b.UseSetting("AAR_ADMIN_TOKEN", token);
+            if (distribution != null) b.UseSetting("AAR_DISTRIBUTION_CONFIG", distribution);
         });
         client = factory.CreateClient();
         client.DefaultRequestHeaders.Add("Origin", "http://127.0.0.1:5173");

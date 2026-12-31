@@ -55,7 +55,9 @@ internal sealed class AssemblyGraph
         new("panels","input","Manager.UI.Panel","^1.0.0","ui-contribution","local","use"),
         new("settings","input","Manager.UI.SettingsPage","^1.0.0","ui-contribution","local","use"),
         new("query","output","Host.Management.Query","1.0.0","query","local","use"),
-        new("command","output","Host.Management.Command","1.0.0","command","local","use")
+        new("command","output","Host.Management.Command","1.0.0","command","local","use"),
+        new("host-status-query","output","Host.Status.Query","1.0.0","query","local","use"),
+        new("host-status-command","output","Host.Status.Command","1.0.0","command","local","use")
     ]);
     public Dictionary<string, Endpoint> Ports { get; } = [];
     public HashSet<string> Active { get; } = [];

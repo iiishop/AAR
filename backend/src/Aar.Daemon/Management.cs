@@ -2,7 +2,7 @@ using Aar.Contracts;
 
 namespace Aar.Daemon;
 
-internal sealed class Management(HostPaths paths, HostStore store, IPluginCatalogProvider provider,
+internal sealed partial class Management(HostPaths paths, HostStore store, IPluginCatalogProvider provider,
     IHostPortDispatcher dispatcher)
 {
     const string PanelPort = "Manager.UI.Panel";
@@ -10,7 +10,8 @@ internal sealed class Management(HostPaths paths, HostStore store, IPluginCatalo
     const string Command = "Host.Management.Command";
     static readonly ConsolePort[] Ports = [
         new(PanelPort, "input"), new("Manager.UI.SettingsPage", "input"),
-        new(Query, "output"), new(Command, "output")
+        new(Query, "output"), new(Command, "output"),
+        new("Host.Status.Query", "output"), new("Host.Status.Command", "output")
     ];
 
     readonly object gate = new();
@@ -40,6 +41,11 @@ internal sealed class Management(HostPaths paths, HostStore store, IPluginCatalo
         {
             catalog = new([], [new("scan_failed", "Check the plugin directory and retry.", "rescan")]);
         }
+        SyncPanelFaults(state);
+    }
+
+    void SyncPanelFaults(State state)
+    {
         if (state.Config == null) return;
         try
         {
@@ -65,6 +71,8 @@ internal sealed class Management(HostPaths paths, HostStore store, IPluginCatalo
             if (rescan) Scan(new(null, store.RequireHealthy(), null));
             var state = store.Read();
             List<Diagnostic> diagnostics = [.. catalog.Diagnostics];
+            if (provider is PluginHost { Distribution.Invalid: true })
+                diagnostics.Add(new("distribution_invalid", "Check the distribution configuration and restart.", "restart"));
             if (!exists) diagnostics.Add(new("plugins_missing", "Plugin directory does not exist.", "rescan"));
             else if (catalog.Contributions.Length == 0 && catalog.Diagnostics.Length == 0)
                 diagnostics.Add(new("plugins_empty", "No bound contributions.", "rescan"));
@@ -128,12 +136,18 @@ internal sealed class Management(HostPaths paths, HostStore store, IPluginCatalo
         }
     }
 
+    Contribution[] ActiveContributions()
+    {
+        var state = store.Read();
+        return catalog.Contributions.Where(c => Active(state, c)).ToArray();
+    }
+
     public object ConsolePorts()
     {
         lock (gate)
         {
-            var state = store.Read();
-            return new { ports = Ports, contributions = catalog.Contributions.Where(c => Active(state, c)).ToArray() };
+            return new { navigation = (provider as PluginHost)?.Distribution.Navigation ?? new Navigation(),
+                ports = Ports, contributions = ActiveContributions() };
         }
     }
 

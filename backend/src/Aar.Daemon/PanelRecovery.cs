@@ -21,7 +21,7 @@ internal sealed partial class PluginHost
         foreach (var package in packages.Found)
         {
             var install = state.Plugins.GetValueOrDefault(package.Id);
-            if (install?.InstalledDigest == null && !Packages.Preinstalled(package)) continue;
+            if (install?.InstalledDigest == null && Distribution.Match(package) == null) continue;
             foreach (var part in package.Manifest.Parts)
             foreach (var port in part.Ports.Where(PanelOutput))
             {

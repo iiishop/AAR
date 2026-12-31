@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "preinstalled": [
+    {
+      "pluginId": "official.manager.canvas",
+      "digest": "23EE5790B793F54BD91E06FF39D834A91CA89894685F0B58259E32484FB92C92",
+      "grants": [
+        "use"
+      ]
+    },
+    {
+      "pluginId": "official.manager.status",
+      "digest": "F787947879AC4BDC7BBE8DBA1F98162A72C922E2951180529CA2476F0B6193A2",
+      "grants": [
+        "use",
+        "ui.execute",
+        "host.status.read",
+        "host.status.manage"
+      ]
+    }
+  ],
+  "defaultBindings": [],
+  "navigation": {
+    "defaultPanel": "official.manager.canvas/main/panel",
+    "panelOrder": [
+      "official.manager.canvas/main/panel",
+      "official.manager.status/main/panel"
+    ]
+  }
+}
