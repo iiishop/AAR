@@ -31,6 +31,7 @@ export type AarPluginUiContext = {
   revision: number
   configRevision?: number
   hostInputs?: string[]
+  settingsDirty?: boolean
   settings?: SettingsHostState
 }
 export type StatusSnapshot = {
