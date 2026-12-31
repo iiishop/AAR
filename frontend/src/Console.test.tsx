@@ -792,9 +792,7 @@ it.each(['schema', 'digest', 'command', 'subject'])(
 )
 
 it('marks only changed fields and clears a reverted draft without saving', async () => {
-  settings(async () =>
-    Response.json({ status: 'ok', values: { text: '原值' }, settingsRevision: 1 }),
-  )
+  settings(async () => Response.json({ status: 'ok', values: { text: '原值' }, settingsRevision: 1 }))
   await openSettings()
   const input = await screen.findByDisplayValue('原值')
   fireEvent.change(input, { target: { value: '修改' } })
@@ -819,7 +817,10 @@ it.each([false, true])(
       if (writes.length === 1) {
         values = { ...values, count: 9 }
         return Response.json(
-          { error: 'settings_conflict', current: { revision: 1, status: 'ok', values, settingsRevision } },
+          {
+            error: 'settings_conflict',
+            current: { revision: 1, status: 'ok', values, settingsRevision },
+          },
           { status: 409 },
         )
       }
@@ -1023,4 +1024,43 @@ it('renews an expired UI ticket without replaying a save or losing rapid edits',
   port.close()
   next.port.close()
   location.hash = ''
+})
+
+it('uses distribution order and default, then declared order, independently of renderer', async () => {
+  history.replaceState(null, '', '/')
+  const data = mount(vi.fn())
+  const entries = ['a', 'b', 'c', 'd'].map((id, i) => ({
+    id,
+    label: id,
+    contract: 'Manager.UI.Panel',
+    renderer: 'declarative',
+    panel: { order: [10, -2, 10, 500][i], description: 'page-' + id },
+  }))
+  const navigation = { defaultPanel: 'c', panelOrder: ['missing', 'd'] }
+  data['ports/console'] = { ports: [], contributions: entries, navigation }
+  await screen.findByText('page-c')
+  expect(screen.getByRole('navigation').querySelectorAll('a').length).toBe(5)
+  expect([...screen.getByRole('navigation').querySelectorAll('a')].map((a) => a.textContent)).toEqual([
+    'd',
+    'b',
+    'a',
+    'c',
+    '设置',
+  ])
+  navigation.defaultPanel = 'missing'
+  fireEvent.focus(window)
+  await screen.findByText('page-d')
+  entries.length = 0
+  fireEvent.focus(window)
+  await screen.findByRole('heading', { name: '宿主恢复' })
+})
+
+it('keeps disabled panel links distinct from recovery', async () => {
+  history.replaceState(null, '', '#/canvas')
+  const data = mount(vi.fn())
+  data['plugins/graph'] = { subjectId: 'subject', packages: [], bindings: [] }
+  await screen.findByText('此面板已不可用')
+  expect(screen.getByRole('main').querySelector('a')?.hash).toBe('#recovery')
+  expect(screen.queryByText('配置恢复')).toBeNull()
+  history.replaceState(null, '', '/')
 })

@@ -1,9 +1,10 @@
 import { flushSync } from 'react-dom'
 import { useEffect, useState, type ReactNode } from 'react'
+import { Installer, useImport } from '../Install'
 import { Rejection } from '../api'
 import type { Contribution } from '../graph'
 import type { Host } from '../useHost'
-import type { AarPluginUiContext, Command, Query } from './contract'
+import type { AarPluginUiContext, Command, Query, StatusCall } from './contract'
 
 type Ticket = Pick<AarPluginUiContext, 'target' | 'kind'> & {
   digest: string
@@ -13,8 +14,9 @@ type Ticket = Pick<AarPluginUiContext, 'target' | 'kind'> & {
 }
 export type Launch = {
   ticket: Ticket
-  call: <T>(params: Query | Command, signal: AbortSignal) => Promise<T>
+  call: <T>(params: Query | Command | StatusCall, signal: AbortSignal) => Promise<T>
   fail: () => void
+  navigate: (method: string, id?: string) => void
 }
 
 export function PluginLaunch({
@@ -65,6 +67,7 @@ function Session({
   host: Host
   children: (launch: Launch) => ReactNode
 }) {
+  const review = useImport(host)
   const [attempt, retry] = useState(0)
   const [failed, setFailed] = useState(false)
   const [ticket, setTicket] = useState<Ticket>()
@@ -120,8 +123,9 @@ function Session({
       </aside>
     )
   if (!ticket) return <p role="status">正在加载插件界面…</p>
-  async function call<T>(params: Query | Command, signal: AbortSignal) {
-    const write = params.operation === 'save'
+  async function call<T>(params: Query | Command | StatusCall, signal: AbortSignal) {
+    const statusWrite = params.contract === 'Host.Status.Command'
+    const write = statusWrite || params.operation === 'save'
     try {
       return await host.call<T>(
         'ports/ui-call',
@@ -129,7 +133,7 @@ function Session({
         {
           ...params,
           launchToken: ticket!.launchToken,
-          contract: write ? 'Host.Management.Command' : 'Host.Management.Query',
+          contract: params.contract ?? (write ? 'Host.Management.Command' : 'Host.Management.Query'),
         },
         write,
       )
@@ -137,7 +141,33 @@ function Session({
       if (!signal.aborted && error instanceof Rejection && error.message === 'ui_launch_invalid')
         flushSync(restart)
       throw error
+    } finally {
+      if (statusWrite && !signal.aborted) await host.refresh()
     }
   }
-  return children({ ticket, call, fail: () => setFailed(true) })
+  function navigate(method: string, id?: string) {
+    if (method === 'navigation.openRecovery') {
+      location.hash = '#recovery'
+      return
+    }
+    if (!id || host.stale || review.item) throw new Error()
+    if (
+      method === 'navigation.openContribution' &&
+      host.view?.ports?.contributions.some((c) => c.id === id)
+    ) {
+      location.hash = '#/' + encodeURIComponent(id)
+      return
+    }
+    const pkg = host.view?.graph?.packages.find((p) => p.manifest.pluginId === id && !p.conflict)
+    if (method !== 'navigation.reviewPlugin' || !pkg || host.busy) throw new Error()
+    review.setItem(pkg)
+  }
+  return (
+    <>
+      {children({ ticket, call, navigate, fail: () => setFailed(true) })}
+      {review.item && (
+        <Installer host={host} state={review} done={() => void host.refresh()} locate={() => {}} />
+      )}
+    </>
+  )
 }

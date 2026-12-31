@@ -40,6 +40,10 @@ export function Frame(props: Props) {
       if (signal.aborted) return
       const { launch, context, controls, inspect } = current.current
       switch (data?.type) {
+        case 'aar:dirty':
+          if (frame.current && context.kind === 'panel' && typeof data.dirty === 'boolean')
+            frame.current.dataset.dirty = String(data.dirty)
+          break
         case 'aar:mounted':
           clearTimeout(timer)
           break
@@ -67,6 +71,10 @@ export function Frame(props: Props) {
                 type: 'aar:rpcResult',
                 id,
                 ok: false,
+                details:
+                  error instanceof Rejection
+                    ? { status: error.status, current: error.current, cycle: error.cycle }
+                    : undefined,
                 error: error instanceof Rejection ? error.message : 'invalid_request',
               })
           }

@@ -23,6 +23,7 @@ import { reason, setting } from './graph'
 import { Installer, ImportButtons, useImport } from './Install'
 
 const help: Record<string, string> = {
+  distribution_invalid: '发行配置无效，未自动信任预装包。请检查配置文件和路径后重启。',
   plugins_missing: '插件目录不存在。创建目录后可重新扫描，空宿主可正常运行。',
   plugins_empty: '暂无已连接的页面。',
   scan_failed: '扫描失败，请检查插件目录后重新扫描。',

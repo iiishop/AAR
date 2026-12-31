@@ -55,7 +55,7 @@ npm run dev
 - 拖动画布空白处平移，滚轮缩放，拖动节点标题区调整位置。目录可按名称、ID、路径搜索，选中后点「查看详情」检查版本、部件与授权。端口的契约名、方向、版本与占用数可在悬停或聚焦时查看。实心表示有绑定，是否生效还取决于部件和必需连接。
 - 从任一端拉线，靠近兼容端口吸附，移开即释放，或用 Tab 聚焦端口后按 Enter 或空格选两端。箭头指向输入。预检后虚线表示拟新增，带断链标记的实线表示拟断开，相关节点和将移除的入口会点亮。左栏可查详情与风险。Esc 取消预览。确认连接并回读到绑定后，沿线点亮一次。减少动效时用静态标记。选线或打开详情可以断开或改接。改接在同一批中断旧线并接新线。暂不可用的手动连接可在「保留的选择」释放。
 - 编辑设置时可按 Ctrl+S 或 ⌘S 保存。点「保存布局」只保存节点和视口。遇到其他窗口修改时，默认采用宿主的坐标，可以勾选本地更改合并后再保存。装配冲突则须按最新图重新预检和确认。无关面板修订冲突或临时读取失败时，笔记和布局草稿仍留在当前窗口。点「刷新状态」后重新打开对应页面，核对变化再保存。断线后先重新连接核对，结果不明时请先查看宿主状态和磁盘目录。
-- 顶栏功能页来自 `GET /api/ports/console` 中有效的 `Manager.UI.Panel`。顶栏始终保留一个「设置」入口。每个有效的 `Manager.UI.SettingsPage` 在设置页左侧列为一项，右侧直接编辑。同一插件可以同时提供两种贡献。切换子菜单保留各自草稿，旧链接可直达对应项，点「查看连接」在画布定位。内置画布、宿主状态、声明式面板和表单继续可用。独立界面还须授权运行界面脚本。画布停用或断开后从「宿主恢复」恢复插件画布。撤权或摘要变化时先核对来源和权限。若有必需缺口，还需在画布补齐连接。
+- 顶栏功能页来自 `GET /api/ports/console` 中有效的 `Manager.UI.Panel`。顶栏始终保留一个「设置」入口。每个有效的 `Manager.UI.SettingsPage` 在设置页左侧列为一项，右侧直接编辑。同一插件可以同时提供两种贡献。切换子菜单保留各自草稿，旧链接可直达对应项，点「查看连接」在画布定位。画布、独立宿主状态插件、声明式面板和表单继续可用。独立界面还须授权运行界面脚本。画布停用或断开后从「宿主恢复」恢复插件画布。撤权或摘要变化时先核对来源和权限。若有必需缺口，还需在画布补齐连接。
 
 ### 试用两份声明式样例
 
@@ -74,6 +74,13 @@ npm run dev
 - 设置控件以 `host.settings.state.values` 初始化，用 `setField(key, value)` 或 `setValues(patch)` 修改草稿，监听 `settings-state` 同步控件。遵守 `writable`，不要在渲染时写回。宿主提供保存、快捷键、重新读取和冲突选择。也可调用 `save()`、`reload()`、`resetDraft()`、`resolveConflict(key, 'mine' | 'remote')`。保存请求结束后按状态中的冲突、草稿和回读消息判断结果。
 - 面板通过 `host.ports.query({operation:'get', targetPort: host.context.pluginId + '/main/edit'})` 读取本插件绑定的设置页。直接调用 `ports.command` 保存需传 `operation: 'save'`、目标、字段值 `payload`、上下文对应的 `expectedSubjectId` 和 `expectedRevision`、读取到的 `expectedSettingsRevision` 以及唯一 `changeId`。失败先核对当前值，勿盲目重发。定制设置页优先使用宿主草稿接口。
 - 仅授权可信代码。脚本可看到本页输入并调用本插件获权端口。宿主通过 `/api/ports/ui-launch` 签发短期资源地址，隔离框通过 MessageChannel 请求宿主代调 `/api/ports/ui-call`。插件无需管理凭据。反向代理须保留浏览器看到的回环 Host 和端口，避免资源被 CSP 拦截。变更包内任一文件后重新核对整包并授权。纯前端使用 `declarative` 即可，含 DLL 的包仍需重启。
+
+## 升级与替换宿主状态
+
+- 升级时完整替换 [状态包](backend/plugins/official/manager/status)，包括清单和整个 `ui/`。旧的 `host-status` 渲染器已移除。原身份和链接 `#/official.manager.status%2Fmain%2Fpanel` 保留。已有主体从「宿主恢复」重新扫描，核对来源和整包摘要后重新安装、授权并启用。原有主体不会因发行配置更新而重新获信。不要删除数据目录来触发预装。
+- 通过画布安装不同 ID 的同契约面板，或在没有画布时从「宿主恢复」导入。替代包声明 `plugin-ui` 和 `use`、`ui.execute`，绑定 `Host.Status.Query` 输入并授权 `host.status.read` 即可只读。需要写入时另接 `Host.Status.Command` 并授予 `host.status.manage`。这些权限可暴露本地路径、凭据引用和配置，管理权限还可停用面板、恢复配置和切换安全模式。核对新页面后可停用或移走旧包并重新扫描，无需重编管理台或 Daemon。插件失败时直达 `#recovery`，数据库重建仅在宿主恢复中可用。
+- `host.ports.query({contract:'Host.Status.Query',operation:'snapshot'})` 返回 `status`、`panels`、`ports`、`gaps`、`conflicts`。使用 `host.ports.command` 指定 `contract:'Host.Status.Command'`。除 `rescan` 外，传入顶层 `expectedSubjectId`、`expectedRevision`（取 `status.config.revision`）、唯一 `changeId` 及对应 `payload`。支持 `toggle-panel`（panelId、enabled）、`save-credentials`（credentials 整表）、`set-safe-mode`（enabled）、`restore-last-good`（confirm 为 true）。冲突时核对 `error.details.current` 或 `cycle`，禁止自动重放。面板用 `host.panel.setDirty` 标记草稿，`host.navigation` 可调用 `openContribution(id)`、`openRecovery()`、`reviewPlugin(pluginId)`。授权提交留在宿主弹窗。
+- [发行配置](backend/plugins/official/distribution.json) 默认嵌入 Daemon。管理员可设置 `AAR_DISTRIBUTION_CONFIG` 指向插件目录外、无链接的受信 JSON 文件并重启。无效覆盖会报告 `distribution_invalid` 并跳过自动信任。仅首次引导应用 `preinstalled` 和 `defaultBindings`。修改官方包后核对全部文件，用 `dotnet test backend/AAR.slnx --filter FullyQualifiedName~OfficialDistributionMatchesEveryFile` 校验摘要。导航的 `panelOrder` 优先，余项按面板 `order`（−1000 至 1000，默认 100）和完整 ID 排序。空链接按 `defaultPanel`、首个有效功能页、宿主恢复依次选择。
 
 ## 插件目录与 SDK
 

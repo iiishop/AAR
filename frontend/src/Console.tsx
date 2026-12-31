@@ -28,8 +28,8 @@ class Boundary extends Component<{ children: ReactNode }> {
   }
 }
 const href = (id: string) => '#/' + encodeURIComponent(id)
-const rank = (c: Contribution) =>
-  c.contract === setting ? 3 : c.renderer === 'plugin-canvas' ? 0 : c.renderer === 'host-status' ? 1 : 2
+const isPanel = (c: Contribution) => c.contract === 'Manager.UI.Panel'
+const isCanvas = (c: Contribution) => isPanel(c) && c.renderer === 'plugin-canvas'
 function Navigation({
   lastPage,
   items,
@@ -129,15 +129,23 @@ function Shell({ host }: { host: Host }) {
   const [checking, setChecking] = useState(false)
   const [focus, setFocus] = useState<string>()
   const g = host.view?.graph
+  const navigation = host.view?.ports?.navigation
+  const priority = new Map(navigation?.panelOrder?.map((id, i) => [id, i]))
   const items = (host.view?.ports?.contributions ?? [])
     .filter(
       (c) =>
         c.contract === 'Manager.UI.Panel' ||
         (c.contract === setting && c.page && g && pagePackage(g, c.id, c.pluginId)),
     )
-    .sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id))
-  const canvas = items.find((c) => rank(c) === 0)
-  const route = hash || (canvas ? href(canvas.id) : '#recovery')
+    .sort(
+      (a, b) =>
+        (priority.get(a.id) ?? Infinity) - (priority.get(b.id) ?? Infinity) ||
+        (a.panel?.order ?? 100) - (b.panel?.order ?? 100) ||
+        (a.id === b.id ? 0 : a.id < b.id ? -1 : 1),
+    )
+  const canvas = items.find(isCanvas)
+  const home = items.find((c) => isPanel(c) && c.id === navigation?.defaultPanel) ?? items.find(isPanel)
+  const route = hash || (home ? href(home.id) : '#recovery')
   const current =
     route === '#settings'
       ? items.find((c) => c.contract === setting)
@@ -148,15 +156,27 @@ function Shell({ host }: { host: Host }) {
       if (route === '#settings') location.replace(href(current.id))
     }
   }, [current?.id, route])
-  const showCanvas = !!(current && rank(current) === 0 && g)
+  const showCanvas = !!(current && isCanvas(current) && g)
   const showHost =
-    route === '#recovery' || (current && rank(current) === 1) || !host.view?.ports || (!g && !current)
+    route === '#recovery' ||
+    !host.view?.ports ||
+    (!g && (!current || isCanvas(current) || current.renderer === 'plugin-ui'))
   const open = (id: string) => {
     location.hash = href(id)
   }
   useEffect(() => {
     let generation = 0
+    let previous = location.hash
     const change = async () => {
+      if (location.hash === previous) return
+      if (
+        document.querySelector('iframe[data-dirty=true]') &&
+        !confirm('离开会丢弃面板中未保存的草稿，确定离开？')
+      ) {
+        history.replaceState(null, '', location.pathname + location.search + previous)
+        return
+      }
+      previous = location.hash
       const ticket = ++generation
       setHash(location.hash)
       setChecking(true)
@@ -175,15 +195,7 @@ function Shell({ host }: { host: Host }) {
   }, [])
   useEffect(() => {
     if (!showCanvas) setFocus(undefined)
-    if (
-      !checking &&
-      host.view?.ports &&
-      !current &&
-      hash.startsWith('#/') &&
-      host.view.panels?.some((p) => href(p.panelId) === hash && p.renderer === 'plugin-canvas')
-    )
-      location.replace('#recovery')
-  }, [showCanvas, hash, checking])
+  }, [showCanvas])
   return (
     <>
       <header className="line">
@@ -220,9 +232,8 @@ function Shell({ host }: { host: Host }) {
           </button>
         </div>
       )}
-      {showHost ||
-      (!!current && !g && (rank(current) !== 2 || current.renderer === 'plugin-ui')) ? (
-        <Recovery title={current?.label ?? '宿主恢复'} host={host} open={open} />
+      {showHost ? (
+        <Recovery title="宿主恢复" host={host} open={open} />
       ) : !current && route === '#settings' ? (
         <main className="wrap settingsHome">
           <h1 className="heading">设置</h1>
@@ -235,13 +246,17 @@ function Shell({ host }: { host: Host }) {
       ) : !current ? (
         <main className="wrap">
           <h1 className="heading">
-            {host.view?.panels?.some((p) => href(p.panelId) === route)
-              ? '此面板已不可用'
-              : '此设置页已不可用'}
+            {lastPage && href(lastPage) === route
+              ? '此设置页已不可用'
+              : host.view?.panels?.some((p) => href(p.panelId) === route)
+                ? '此面板已不可用'
+                : '此页面已不可用'}
           </h1>
-          <p>入口可能已断开、停用或撤权。请检查插件连接或打开宿主恢复。</p>
+          <p>
+            入口可能已断开、停用或撤权。请检查插件连接或<a href="#recovery">打开宿主恢复</a>。
+          </p>
         </main>
-      ) : rank(current) === 2 && current.renderer !== 'plugin-ui' ? (
+      ) : isPanel(current) && !isCanvas(current) && current.renderer !== 'plugin-ui' ? (
         <Panel item={current} />
       ) : null}
       {host.view && (
@@ -341,7 +356,7 @@ function Workspace({
   return (
     <>
       <span hidden data-dirty={layout.dirty} />
-      {graph && current && rank(current) === 0 && (
+      {graph && current && isCanvas(current) && (
         <Boundary key={current.id}>
           <Suspense fallback={<div className="empty">加载画布…</div>}>
             <Canvas
@@ -372,6 +387,14 @@ function Workspace({
                     kind: 'panel',
                     subjectId: graph.subjectId,
                     revision: graph.revision,
+                    configRevision: status.config?.revision,
+                    hostInputs: graph.bindings
+                      .filter(
+                        (link) =>
+                          link.from.startsWith(graph.console.pluginId + '/') &&
+                          link.to.startsWith(current.pluginId + '/'),
+                      )
+                      .map((link) => link.to),
                   }}
                 />
               )}

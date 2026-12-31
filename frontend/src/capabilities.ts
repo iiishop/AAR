@@ -21,6 +21,16 @@ const page = { icon: SlidersHorizontal, short: '设置页', description: '提供
 const read = { icon: BookOpen, short: '读取设置', description: '读取此插件的设置' }
 const write = { icon: FilePenLine, short: '保存设置', description: '保存此插件的设置' }
 const edit = { icon: Database, short: '读写本插件设置', description: '读写此插件的设置' }
+const statusRead = {
+  icon: BookOpen,
+  short: '读取宿主状态',
+  description: '读取宿主配置、凭据引用、本地路径和面板状态',
+}
+const statusManage = {
+  icon: Database,
+  short: '管理宿主',
+  description: '重新扫描、启停面板、替换凭据引用、切换安全模式和恢复配置（可读取配置回执）',
+}
 const unknown = { icon: CircleHelp, short: '用途未知', description: '未声明对应端口，权限用途未知' }
 const events = {
   input: { icon: Inbox, short: '接收插件事件', description: '接收相连插件的事件数据' },
@@ -33,6 +43,10 @@ export function portDisplay(contract: string) {
       return panel
     case 'Manager.UI.SettingsPage':
       return page
+    case 'Host.Status.Query':
+      return statusRead
+    case 'Host.Status.Command':
+      return statusManage
     case 'Host.Management.Query':
       return read
     case 'Host.Management.Command':
@@ -44,6 +58,8 @@ export function portDisplay(contract: string) {
 
 function scope(port: Port): Capability {
   const input = port.direction === 'input'
+  if (input && port.contract === 'Host.Status.Query') return statusRead
+  if (input && port.contract === 'Host.Status.Command') return statusManage
   if (input && port.contract === 'Host.Management.Query') return read
   if (input && port.contract === 'Host.Management.Command') return write
   if (!input && port.contract === 'Manager.UI.SettingsPage') return page

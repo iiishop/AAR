@@ -1,5 +1,14 @@
-import type { SettingsResult, SettingsValues } from '../api'
-import type { Field } from '../graph'
+import type {
+  Config,
+  Credential,
+  Panel,
+  Status,
+  Ports,
+  Rejection,
+  SettingsResult,
+  SettingsValues,
+} from '../api'
+import type { Graph, Field } from '../graph'
 
 export type UiBundle = { entry: string; styles?: string[]; root?: string }
 export type SettingsHostState = {
@@ -20,10 +29,35 @@ export type AarPluginUiContext = {
   kind: 'panel' | 'settings'
   subjectId: string
   revision: number
+  configRevision?: number
+  hostInputs?: string[]
   settings?: SettingsHostState
 }
-export type Query = { operation: 'get'; targetPort?: string }
+export type StatusSnapshot = {
+  status: Status
+  panels: { revision: number | null; panels: Panel[] }
+  ports: Ports
+  gaps: Graph['gaps']
+  conflicts: { pluginId: string; relativePath: string }[]
+}
+type StatusQuery = { contract: 'Host.Status.Query'; operation: 'snapshot'; targetPort?: string }
+type Rescan = { contract: 'Host.Status.Command'; operation: 'rescan'; targetPort?: string }
+type Change = {
+  contract: 'Host.Status.Command'
+  targetPort?: string
+  expectedSubjectId: string
+  expectedRevision: number
+  changeId: string
+} & (
+  | { operation: 'toggle-panel'; payload: { panelId: string; enabled: boolean } }
+  | { operation: 'save-credentials'; payload: { credentials: Credential[] } }
+  | { operation: 'set-safe-mode'; payload: { enabled: boolean } }
+  | { operation: 'restore-last-good'; payload: { confirm: true } }
+)
+export type StatusCall = StatusQuery | Rescan | Change
+export type Query = { contract?: 'Host.Management.Query'; operation: 'get'; targetPort?: string }
 export type Command = {
+  contract?: 'Host.Management.Command'
   operation: 'save'
   targetPort?: string
   payload: SettingsValues
@@ -41,6 +75,9 @@ export interface AarPluginUiHost {
   readonly context: AarPluginUiContext
   subscribe(listener: (event: UiEvent) => void): () => void
   ports: {
+    query(params: StatusQuery): Promise<StatusSnapshot>
+    command(params: Rescan): Promise<Status>
+    command(params: Change): Promise<Config>
     query(params: Query): Promise<SettingsResult>
     command(params: Command): Promise<{ status: 'saved'; settingsRevision: number }>
   }
@@ -53,7 +90,11 @@ export interface AarPluginUiHost {
     reload(): Promise<void>
     save(): Promise<void>
   }
+  panel: { setDirty(dirty: boolean): void }
   navigation: {
+    openContribution(id: string): Promise<void>
+    openRecovery(): Promise<void>
+    reviewPlugin(pluginId: string): Promise<void>
     inspectPlugin(): Promise<void>
     requestFocusRecovery(): Promise<void>
   }
@@ -70,6 +111,7 @@ type Method = {
 export type FrameMessage =
   | { type: 'aar:ready'; launchId: string }
   | { type: 'aar:mounted' }
+  | { type: 'aar:dirty'; dirty: boolean }
   | { type: 'aar:resize'; height: number }
   | { type: 'aar:shortcut'; key: 'save' }
   | { type: 'aar:error'; message: string }
@@ -78,4 +120,10 @@ export type HostMessage =
   | { type: 'aar:init'; launchId: string; context: AarPluginUiContext }
   | { type: 'aar:event'; event: UiEvent }
   | { type: 'aar:rpcResult'; id: string; ok: true; result: unknown }
-  | { type: 'aar:rpcResult'; id: string; ok: false; error: string }
+  | {
+      type: 'aar:rpcResult'
+      id: string
+      ok: false
+      error: string
+      details?: Pick<Rejection, 'status' | 'current' | 'cycle'>
+    }
