@@ -13,7 +13,7 @@
     },
     {
       "pluginId": "official.manager.status",
-      "digest": "167D404D3629EF90C610AA4DC69119E8A844816C53DA93D5BE5DDF02493BB769",
+      "digest": "F72F51E28E6F8A42B8CAAB41A9C449894BFBBBF1585F3D98DB4E777840F3D699",
       "grants": [
         "use",
         "ui.execute",

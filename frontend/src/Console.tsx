@@ -145,6 +145,7 @@ export function Console(access: Access & { sessionNotice?: ReactNode }) {
 function Shell({ host, notice }: { host: Host; notice?: ReactNode }) {
   const [impacted, setImpacted] = useState<string[]>([])
   const [lastPage, setLastPage] = useState<string>()
+  const [settingsDirty, setSettingsDirty] = useState(false)
   const [hash, setHash] = useState(location.hash)
   const [pinnedRoute, setPinnedRoute] = useState<string>()
   const [editedPanel, setEditedPanel] = useState<string>()
@@ -339,6 +340,7 @@ function Shell({ host, notice }: { host: Host; notice?: ReactNode }) {
       ) : showHost ? (
         <Recovery
           hasDraft={(id) => panelDrafts.kept.has(id)}
+          settingsDirty={settingsDirty}
           title="宿主恢复"
           host={host}
           open={open}
@@ -371,6 +373,7 @@ function Shell({ host, notice }: { host: Host; notice?: ReactNode }) {
       {host.view && (
         <Workspace
           panelDrafts={panelDrafts}
+          onSettingsDirty={setSettingsDirty}
           onDraftStart={pinRoute}
           setImpacted={setImpacted}
           graph={g}
@@ -390,6 +393,7 @@ function Shell({ host, notice }: { host: Host; notice?: ReactNode }) {
 }
 function Workspace({
   panelDrafts,
+  onSettingsDirty,
   onDraftStart,
   setImpacted,
   host,
@@ -402,6 +406,7 @@ function Workspace({
 }: {
   host: Host
   panelDrafts: ReturnType<typeof usePanelDrafts>
+  onSettingsDirty: (dirty: boolean) => void
   onDraftStart: () => void
   setImpacted: (ids: string[]) => void
   graph?: Graph | null
@@ -446,6 +451,10 @@ function Workspace({
   // A missing catalog suspends editors. Only authoritative snapshots can revoke a draft.
   const { ports, status } = host.view!
   const [drafts, setDrafts] = useState<Map<string, Draft>>(new Map())
+  useLayoutEffect(() => {
+    onSettingsDirty(drafts.size > 0)
+    return () => onSettingsDirty(false)
+  }, [drafts.size, onSettingsDirty])
   useEffect(() => {
     setDrafts((previous) => {
       const next = new Map(previous)
@@ -472,6 +481,7 @@ function Workspace({
         onDraftStart={onDraftStart}
         host={host}
         current={current}
+        settingsDirty={drafts.size > 0}
         checking={checking}
         inspect={inspect}
       />
@@ -525,8 +535,10 @@ function PluginPanel({
   host,
   current,
   checking,
+  settingsDirty,
   inspect,
 }: {
+  settingsDirty: boolean
   host: Host
   panelDrafts: ReturnType<typeof usePanelDrafts>
   focus?: Focus
@@ -571,6 +583,16 @@ function PluginPanel({
                       pluginId: current.pluginId,
                       label: current.label,
                       kind: 'panel',
+                      // Only a trusted status manager needs a loss warning. No page or draft data.
+                      settingsDirty: graph.packages.some(
+                        (p) =>
+                          p.manifest.pluginId === current.pluginId &&
+                          p.trusted &&
+                          !p.conflict &&
+                          p.grants.includes('host.status.manage'),
+                      )
+                        ? settingsDirty
+                        : undefined,
                       subjectId: graph.subjectId,
                       revision: graph.revision,
                       configRevision: status.config?.revision,

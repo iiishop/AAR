@@ -37,12 +37,14 @@ const help: Record<string, string> = {
 }
 
 export function Recovery({
+  settingsDirty,
   host,
   open,
   title,
   hasDraft,
   onDraftStart,
 }: {
+  settingsDirty: boolean
   host: Host
   open: (id: string) => void
   title: string
@@ -256,12 +258,13 @@ export function Recovery({
                   <b>{config?.lastKnownGoodRevision ?? '—'}</b>
                 </p>
                 <div className="actions">
-                  <button
+                  <SafeMode
+                    key={JSON.stringify([status.subjectId, config?.revision, settingsDirty])}
+                    enabled={!!config?.safeMode}
                     disabled={!can('safe-mode')}
-                    onClick={() => publish('safe-mode', { enabled: !config?.safeMode })}
-                  >
-                    {config?.safeMode ? '退出' : '开启'}安全模式
-                  </button>
+                    settingsDirty={settingsDirty}
+                    toggle={() => publish('safe-mode', { enabled: !config?.safeMode })}
+                  />
                   <button
                     disabled={!can('restore-last-good') || config?.lastKnownGoodRevision == null}
                     onClick={() => {
@@ -493,6 +496,61 @@ function DisablePanel({
           返回编辑
         </button>
       </div>
+    </div>
+  )
+}
+
+function SafeMode({
+  enabled,
+  disabled,
+  settingsDirty,
+  toggle,
+}: {
+  enabled: boolean
+  disabled: boolean
+  settingsDirty: boolean
+  toggle: () => void
+}) {
+  const [confirming, setConfirming] = useState(false)
+  const button = useRef<HTMLButtonElement>(null)
+  function cancel() {
+    setConfirming(false)
+    button.current?.focus()
+  }
+  return (
+    <div
+      className="line safeToggle"
+      onKeyDown={(event) => {
+        if (confirming && event.key === 'Escape') cancel()
+      }}
+    >
+      <button
+        ref={button}
+        disabled={disabled}
+        onClick={() => {
+          if (!enabled && settingsDirty) setConfirming(true)
+          else toggle()
+        }}
+      >
+        {enabled ? '退出' : '开启'}安全模式
+      </button>
+      {confirming && (
+        <>
+          将丢弃未保存的插件设置。
+          <button autoFocus onClick={cancel}>
+            取消
+          </button>
+          <button
+            disabled={disabled}
+            onClick={() => {
+              setConfirming(false)
+              toggle()
+            }}
+          >
+            确认开启安全模式
+          </button>
+        </>
+      )}
     </div>
   )
 }

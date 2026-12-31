@@ -33,6 +33,7 @@ export type AarPluginUiContext = {
   focus?: { pluginId: string; nonce: string }
   configRevision?: number
   hostInputs?: string[]
+  settingsDirty?: boolean
   settings?: SettingsHostState
 }
 export type StatusSnapshot = {
