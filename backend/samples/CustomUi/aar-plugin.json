@@ -1,0 +1,85 @@
+{
+  "pluginId": "sample.ribbons",
+  "name": "色带实验室",
+  "version": "1.0.0",
+  "source": "AAR samples",
+  "runtime": "declarative",
+  "permissions": [
+    "use",
+    "ui.execute"
+  ],
+  "parts": [
+    {
+      "id": "main",
+      "optional": false,
+      "ports": [
+        {
+          "id": "edit",
+          "contract": "Manager.UI.SettingsPage",
+          "interaction": "ui-contribution",
+          "direction": "output",
+          "scope": "local",
+          "permission": "use",
+          "version": "1.0.0",
+          "page": {
+            "title": "色带密度",
+            "fields": [
+              {
+                "key": "count",
+                "label": "色块数量",
+                "type": "integer"
+              }
+            ],
+            "ui": {
+              "root": "ui",
+              "entry": "main.mjs",
+              "styles": [
+                "style.css"
+              ]
+            }
+          },
+          "autoConnect": true
+        },
+        {
+          "id": "read",
+          "contract": "Host.Management.Query",
+          "interaction": "query",
+          "direction": "input",
+          "scope": "local",
+          "permission": "use",
+          "version": "^1.0.0"
+        },
+        {
+          "id": "write",
+          "contract": "Host.Management.Command",
+          "interaction": "command",
+          "direction": "input",
+          "scope": "local",
+          "permission": "use",
+          "version": "^1.0.0"
+        },
+        {
+          "id": "view",
+          "contract": "Manager.UI.Panel",
+          "interaction": "ui-contribution",
+          "direction": "output",
+          "scope": "local",
+          "permission": "use",
+          "version": "1.0.0",
+          "autoConnect": true,
+          "panel": {
+            "title": "色带实验室",
+            "renderer": "plugin-ui",
+            "ui": {
+              "root": "ui",
+              "entry": "main.mjs",
+              "styles": [
+                "style.css"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

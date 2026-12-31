@@ -1,0 +1,15 @@
+#root { padding: 24px 0; }
+.strip { display: flex; gap: 8px; height: 144px; }
+.strip span { flex: 1; border-radius: 18px; }
+button {
+  background: var(--accent);
+  color: var(--cloud);
+  border: 0;
+  border-radius: 14px;
+  padding: 10px 18px;
+  margin-top: 24px;
+  cursor: pointer;
+}
+button:hover { background: var(--indigo); }
+output { margin-left: 16px; color: var(--muted); }
+input { display: block; width: 100%; margin: 16px 0 24px; accent-color: var(--accent); }

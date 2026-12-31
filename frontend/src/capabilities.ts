@@ -72,6 +72,12 @@ export function permissions(manifest: Manifest) {
   return keys.map((key, index) => {
     const group = ports.filter((p) => p.permission === key)
     const distinct = new Map(group.map(scope).map((value) => [value.description, value]))
+    if (key === 'ui.execute')
+      distinct.set(key, {
+        icon: SquareTerminal,
+        short: '运行界面脚本',
+        description: '运行插件提供的界面脚本',
+      })
     if (distinct.has(read.description) && distinct.has(write.description)) {
       distinct.delete(write.description)
       distinct.set(read.description, edit)

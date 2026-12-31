@@ -45,6 +45,7 @@ internal sealed partial class HostStore
                 var id = host.Id!.Value;
                 var key = id.ToString();
                 var state = LoadAssembly(db, key, out var raw);
+                state.Config = host.Config;
                 T Once<T>(Guid subject, long revision, Guid changeId, object body, Func<T> run)
                 {
                     if (changeId == Guid.Empty || subject == Guid.Empty || revision < 0) throw new HostError(400, "invalid_request");
