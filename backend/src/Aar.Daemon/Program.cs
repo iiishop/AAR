@@ -4,6 +4,8 @@ using System.Text.Json.Serialization;
 using System.Net;
 
 var builder = WebApplication.CreateBuilder(args);
+// Request-start and request-finish logs include bearer capabilities in UI resource paths.
+builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
 var port = Program.ParsePort(builder.Configuration["AAR_PORT"]);
 builder.WebHost.ConfigureKestrel(options =>
 {
@@ -76,6 +78,11 @@ app.MapPost("/api/host/recovery/rebuild-storage", (Confirmation body) => host.Re
 app.MapGet("/api/host/panels", host.Panels);
 app.MapPost("/api/host/panels/{panelId}/enable", (string panelId, Change change) => host.Toggle(Uri.UnescapeDataString(panelId), true, change));
 app.MapPost("/api/host/panels/{panelId}/disable", (string panelId, Change change) => host.Toggle(Uri.UnescapeDataString(panelId), false, change));
+app.MapPost("/api/ports/ui-launch", plugins.LaunchUi);
+app.MapPost("/api/ports/ui-call", plugins.CallUi);
+app.MapDelete("/api/ports/ui-launch/{launchToken}", plugins.CloseUi);
+app.MapGet("/api/plugin-ui/{launchToken}/{**assetPath}", plugins.AssetUi)
+    .WithMetadata(new AdminSessions.PublicRoute());
 app.MapGet("/api/ports/console", host.ConsolePorts);
 app.MapPost("/api/ports/query", (PortRequest body, CancellationToken ct) => host.Dispatch(false, body, ct));
 app.MapPost("/api/ports/command", (PortRequest body, CancellationToken ct) => host.Dispatch(true, body, ct));

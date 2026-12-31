@@ -60,7 +60,8 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
                 state.Inventory = inventory;
                 state.Revision++;
             }
-            _ = new AssemblyGraph(found, state, loaded, []);
+            var current = new AssemblyGraph(found, state, loaded, []);
+            PruneUi(id, state, current);
             return true;
         });
         packages = found;
@@ -197,8 +198,8 @@ internal sealed partial class PluginHost(HostPaths paths, HostStore store) : IPl
                         if (a.Kind == "trust" && i.Enabled)
                         {
                             foreach (var part in p.Manifest.Parts.Where(part => !i.Disabled.Contains(part.Id)))
-                                if (part.Ports.Any(port => a.Grants.Contains(port.Permission) &&
-                                    (i.TrustedDigest != p.Digest || !i.Grants.Contains(port.Permission))))
+                                if (part.Ports.Any(port => port.Granted(a.Grants) &&
+                                    (i.TrustedDigest != p.Digest || !port.Granted(i.Grants))))
                                     activatedOwners.Add(key + "/" + part.Id);
                         }
                         i.TrustedDigest = p.Digest;

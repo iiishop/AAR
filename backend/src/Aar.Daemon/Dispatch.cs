@@ -13,71 +13,73 @@ internal sealed partial class PluginHost
             cancellation.ThrowIfCancellationRequested();
             Refresh();
             return Task.FromResult((PortResponse)store.Plugins((id, state) =>
+                DispatchBound(new AssemblyGraph(packages, state, loaded, []), state, contract, request)));
+        }
+    }
+
+    PortResponse DispatchBound(AssemblyGraph graph, AssemblyState state, string contract, PortRequest request)
+    {
+        if (!graph.Ports.TryGetValue(request.Target, out var target)) throw new HostError(404, "port_unbound");
+        if (!target.Allowed) throw new HostError(403, "permission");
+        if (target.Port.Page is not { } page || !graph.Contributions.Contains(target))
+            throw new HostError(graph.Links.Any(l => l.From == target.Key) ? 503 : 404, "page_unavailable");
+        bool Bound(string route) => graph.Routes.Any(l => graph.Ports[l.From].Plugin == AssemblyGraph.ConsoleId &&
+            graph.Ports[l.From].Port.Contract == route && graph.Ports[l.To].Owner == target.Owner);
+        if (!Bound(contract))
+            throw new HostError(404, "port_unbound");
+        var install = state.Plugins[target.Plugin];
+        var handler = loaded.GetValueOrDefault(target.Plugin) is { Suspended: false } code &&
+            install.InstalledDigest == code.Digest ? code.Parts.GetValueOrDefault(target.Part) : null;
+        var data = new ScopedState(install.Data);
+        var key = target.Part + "/" + target.Port.Id;
+        try
+        {
+            JsonElement? ReadValues()
             {
-                var graph = new AssemblyGraph(packages, state, loaded, []);
-                if (!graph.Ports.TryGetValue(request.Target, out var target)) throw new HostError(404, "port_unbound");
-                if (!target.Allowed) throw new HostError(403, "permission");
-                if (target.Port.Page is not { } page || !graph.Contributions.Contains(target))
-                    throw new HostError(graph.Links.Any(l => l.From == target.Key) ? 503 : 404, "page_unavailable");
-                bool Bound(string route) => graph.Routes.Any(l => graph.Ports[l.From].Plugin == AssemblyGraph.ConsoleId &&
-                    graph.Ports[l.From].Port.Contract == route && graph.Ports[l.To].Owner == target.Owner);
-                if (!Bound(contract))
-                    throw new HostError(404, "port_unbound");
-                var install = state.Plugins[target.Plugin];
-                var handler = loaded.GetValueOrDefault(target.Plugin) is { Suspended: false } code &&
-                    install.InstalledDigest == code.Digest ? code.Parts.GetValueOrDefault(target.Part) : null;
-                var data = new ScopedState(install.Data);
-                var key = target.Part + "/" + target.Port.Id;
-                try
+                var values = handler switch
                 {
-                    JsonElement? ReadValues()
+                    null => data.Read(key),
+                    IQueryHandler q => q.Query(target.Port.Id, data),
+                    _ => throw new HostError(503, "handler_missing")
+                };
+                if (values is { } value && !page.Accepts(value)) throw new HostError(503, "invalid_result");
+                return values;
+            }
+            if (contract == "Host.Management.Query" && request.Operation == "get")
+            {
+                var values = ReadValues();
+                return new PortResponse(200, new { page, status = values == null ? "no_data" : "ok",
+                    values, settingsRevision = install.DataRevision });
+            }
+            if (contract != "Host.Management.Command" || request.Operation != "save" ||
+                request.Payload is not { } payload || !page.Accepts(payload))
+                throw new HostError(400, "invalid_settings");
+            return state.SaveOnce(request, () =>
+            {
+                if (request.ExpectedSettingsRevision is long expected && expected != install.DataRevision)
+                {
+                    // A conflict snapshot must respect the same read route as get.
+                    if (!Bound("Host.Management.Query")) throw new HostError(404, "port_unbound");
+                    var values = ReadValues();
+                    throw new HostError(409, "settings_conflict", new
                     {
-                        var values = handler switch
-                        {
-                            null => data.Read(key),
-                            IQueryHandler q => q.Query(target.Port.Id, data),
-                            _ => throw new HostError(503, "handler_missing")
-                        };
-                        if (values is { } value && !page.Accepts(value)) throw new HostError(503, "invalid_result");
-                        return values;
-                    }
-                    if (contract == "Host.Management.Query" && request.Operation == "get")
-                    {
-                        var values = ReadValues();
-                        return new PortResponse(200, new { page, status = values == null ? "no_data" : "ok",
-                            values, settingsRevision = install.DataRevision });
-                    }
-                    if (contract != "Host.Management.Command" || request.Operation != "save" ||
-                        request.Payload is not { } payload || !page.Accepts(payload))
-                        throw new HostError(400, "invalid_settings");
-                    return state.SaveOnce(request, () =>
-                    {
-                        if (request.ExpectedSettingsRevision is long expected && expected != install.DataRevision)
-                        {
-                            // A conflict snapshot must respect the same read route as get.
-                            if (!Bound("Host.Management.Query")) throw new HostError(404, "port_unbound");
-                            var values = ReadValues();
-                            throw new HostError(409, "settings_conflict", new
-                            {
-                                page, status = values == null ? "no_data" : "ok", values,
-                                settingsRevision = install.DataRevision, revision = state.Revision
-                            });
-                        }
-                        var bus = new EventBus(graph, state, loaded);
-                        var events = bus.Publisher(target, null);
-                        if (handler is ICommandHandler command) command.Save(target.Port.Id, payload, data, events);
-                        else if (handler == null) data.Write(key, payload);
-                        else throw new HostError(503, "handler_missing");
-                        data.Commit(install, alwaysAdvance: true);
-                        var delivery = bus.Deliver();
-                        return new PortResponse(200, new { status = "saved", events = delivery,
-                            settingsRevision = install.DataRevision });
+                        page, status = values == null ? "no_data" : "ok", values,
+                        settingsRevision = install.DataRevision, revision = state.Revision
                     });
                 }
-                catch (HostError) { throw; }
-                catch (Exception) { throw new HostError(503, "handler_fault"); }
-            }));
+                var bus = new EventBus(graph, state, loaded);
+                var events = bus.Publisher(target, null);
+                if (handler is ICommandHandler command) command.Save(target.Port.Id, payload, data, events);
+                else if (handler == null) data.Write(key, payload);
+                else throw new HostError(503, "handler_missing");
+                data.Commit(install, alwaysAdvance: true);
+                var delivery = bus.Deliver();
+                return new PortResponse(200, new { status = "saved", events = delivery,
+                    settingsRevision = install.DataRevision });
+            });
         }
+        catch (HostError) { throw; }
+        catch (Exception) { throw new HostError(503, "handler_fault"); }
     }
 
     sealed class ScopedState(Dictionary<string, JsonElement> source) : IPluginStateStore

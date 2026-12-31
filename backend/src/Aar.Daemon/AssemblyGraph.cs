@@ -18,6 +18,7 @@ internal sealed class Installation
 internal sealed class AssemblyState
 {
     internal Func<PortRequest, Func<PortResponse>, PortResponse> SaveOnce { get; set; } = null!;
+    internal HostConfiguration Config { get; set; } = null!;
     public bool Bootstrapped { get; set; }
     public long Revision { get; set; }
     public string Inventory { get; set; } = "";
@@ -28,6 +29,13 @@ internal sealed class AssemblyState
 }
 
 internal record Loaded(string Version, string Digest, Dictionary<string, Aar.PluginSdk.IPluginPart> Parts, bool Suspended = false, bool Failed = false);
+internal static class PortAccess
+{
+    public static UiBundle? Bundle(this PluginPort port) => port.Panel?.Ui ?? port.Page?.Ui;
+    public static bool Granted(this PluginPort port, string[] grants) =>
+        grants.Contains(port.Permission) && (port.Bundle() == null || grants.Contains(PluginPermissions.ExecuteUi));
+}
+
 internal record Endpoint(string Plugin, string Part, PluginPort Port, bool Allowed)
 {
     public string Owner => Plugin + "/" + Part;
@@ -206,7 +214,7 @@ internal sealed class AssemblyGraph
         if (ready && allowed) Active.Add(id + "/" + part.Id);
         foreach (var port in part.Ports)
         {
-            var endpoint = new Endpoint(id, part.Id, port, allowed && grants.Contains(port.Permission));
+            var endpoint = new Endpoint(id, part.Id, port, allowed && port.Granted(grants));
             Ports.Add(endpoint.Key, endpoint);
         }
     }

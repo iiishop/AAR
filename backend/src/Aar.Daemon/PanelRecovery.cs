@@ -12,7 +12,7 @@ internal sealed partial class PluginHost
     static string? Denied(Package package, Installation? install, PluginPort port) =>
         install?.InstalledDigest == null ? "not_installed" :
         install.InstalledDigest != package.Digest || install.TrustedDigest != package.Digest ? "untrusted" :
-        !install.Grants.Contains(port.Permission) ? "permission" : null;
+        !port.Granted(install.Grants) ? "permission" : null;
 
     Panel[] RecoveryPanels(AssemblyGraph graph, AssemblyState state)
     {
