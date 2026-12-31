@@ -149,7 +149,7 @@ internal sealed class Management(HostPaths paths, HostStore store, IPluginCatalo
         if (!confirm) throw new HostError(400, "confirmation_required");
         lock (gate)
         {
-            var backupPath = store.Rebuild();
+            var backupPath = provider is PluginHost plugins ? plugins.Rebuild() : store.Rebuild();
             Scan(store.Read());
             return new { backupPath, status = Status() };
         }

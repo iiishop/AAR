@@ -8,15 +8,28 @@ internal sealed partial class PluginHost
 {
     public Task<PortResponse> DispatchAsync(string contract, PortRequest request, CancellationToken cancellation)
     {
+        RuntimeSnapshot snapshot;
+        object response;
         lock (gate)
         {
             cancellation.ThrowIfCancellationRequested();
             Refresh();
-            return Task.FromResult((PortResponse)store.Plugins((id, state) =>
+            snapshot = runtime;
+            response = store.Plugins((id, state) =>
             {
                 var graph = new AssemblyGraph(packages, state, loaded, []);
                 if (!graph.Ports.TryGetValue(request.Target, out var target)) throw new HostError(404, "port_unbound");
                 if (!target.Allowed) throw new HostError(403, "permission");
+                if (target.Port.Page == null && target.Port.Direction == "input")
+                {
+                    if (string.IsNullOrWhiteSpace(request.Operation)) throw new HostError(400, "invalid_request");
+                    if (contract != target.Port.Contract || contract is not ("Host.Management.Query" or "Host.Management.Command"))
+                        throw new HostError(404, "port_unbound");
+                    var link = graph.Routes.SingleOrDefault(l => l.To == target.Key &&
+                        graph.Ports[l.From].Plugin == AssemblyGraph.ConsoleId);
+                    if (link == null) throw new HostError(404, "port_unbound");
+                    return snapshot.Routes.GetValueOrDefault(link) ?? throw new HostError(503, "port_unavailable");
+                }
                 if (target.Port.Page is not { } page || !graph.Contributions.Contains(target))
                     throw new HostError(graph.Links.Any(l => l.From == target.Key) ? 503 : 404, "page_unavailable");
                 bool Bound(string route) => graph.Routes.Any(l => graph.Ports[l.From].Plugin == AssemblyGraph.ConsoleId &&
@@ -76,8 +89,16 @@ internal sealed partial class PluginHost
                 }
                 catch (HostError) { throw; }
                 catch (Exception) { throw new HostError(503, "handler_fault"); }
-            }));
+            });
         }
+        return response is Route route ? DispatchPort(snapshot, route, request, cancellation)
+            : Task.FromResult((PortResponse)response);
+    }
+
+    async Task<PortResponse> DispatchPort(RuntimeSnapshot snapshot, Route route, PortRequest request, CancellationToken cancellation)
+    {
+        var result = await Invoke(snapshot, route, request.Operation, request.Payload, null, cancellation);
+        return new(result.Status, result.Body);
     }
 
     sealed class ScopedState(Dictionary<string, JsonElement> source) : IPluginStateStore

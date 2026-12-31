@@ -83,7 +83,10 @@ internal sealed class Packages
     }
 
     // Hash framed names and contents. At startup load exactly the bytes that were hashed.
-    public static Package Read(string root, string relative, out byte[]? assembly)
+    public static Package Read(string root, string relative, out byte[]? assembly) => Read(root, relative, out assembly, out _);
+
+    public static Package Read(string root, string relative, out byte[]? assembly,
+        out IReadOnlyDictionary<string, byte[]> snapshot)
     {
         NoLink(root);
         var files = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
@@ -111,6 +114,7 @@ internal sealed class Packages
         }
         var manifest = JsonSerializer.Deserialize<PluginManifest>(files[ManifestName], Json)
             ?? throw new HostError(400, "invalid_manifest");
+        snapshot = files;
         Validate(manifest);
         Require(manifest.Runtime != "declarative" || !files.Keys.Any(f => f.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)),
             "unexpected_assembly");

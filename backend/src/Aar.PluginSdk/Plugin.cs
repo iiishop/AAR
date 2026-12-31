@@ -51,3 +51,36 @@ public static class PageValidation
         return page.Fields.All(f => !f.Required || seen.Contains(f.Key));
     }
 }
+
+public record PeerPort(string Endpoint, string PluginId, string PartId, string PortId,
+    string Contract, string Version, string Interaction, string Direction);
+public record PortInvocation(string PortId, string Operation, JsonElement? Payload, string CallerEndpoint);
+public record PortResult(int Status, JsonElement Body);
+
+public interface IPortStreamWriter
+{
+    ValueTask WriteAsync(JsonElement item, CancellationToken cancellationToken = default);
+}
+public interface IPortClient
+{
+    IReadOnlyList<PeerPort> ListPeers(string localPortId);
+    Task<PortResult> InvokeAsync(string localPortId, string peerEndpoint, string operation,
+        JsonElement? payload = null, IPortStreamWriter? stream = null, CancellationToken cancellationToken = default);
+}
+public interface IPluginContext
+{
+    string PluginId { get; }
+    string PartId { get; }
+    IPortClient Ports { get; }
+    CancellationToken Stopping { get; }
+    event Action? TopologyChanged;
+}
+public interface IPluginLifecycle : IPluginPart
+{
+    void Initialize(IPluginContext context);
+    ValueTask DeactivateAsync(CancellationToken cancellationToken = default);
+}
+public interface IPortRequestHandler : IPluginPart
+{
+    Task<PortResult> HandleAsync(PortInvocation invocation, IPortStreamWriter? stream, CancellationToken cancellationToken);
+}
