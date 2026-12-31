@@ -34,11 +34,18 @@ export type Ports = {
   contributions: Contribution[]
 }
 
+export type SettingsValues = Record<string, string | number | boolean>
+export type SettingsResult = {
+  status: 'ok' | 'no_data'
+  values: SettingsValues | null
+  settingsRevision: number
+}
+
 export class Rejection extends Error {
   constructor(
     readonly status: number,
     code: string,
-    readonly current?: Config | Layout,
+    readonly current?: Config | Layout | (SettingsResult & { revision: number }),
     readonly cycle?: string[],
   ) {
     super(code)

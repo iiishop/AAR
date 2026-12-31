@@ -1,11 +1,21 @@
 import { Info } from './Info'
 import { useEffect, useRef, useState } from 'react'
-import { Rejection } from './api'
+import { Rejection, type SettingsResult, type SettingsValues as Values } from './api'
 import { edit, reason, type Graph, type Contribution } from './graph'
 import type { Host } from './useHost'
 
-type Values = Record<string, string | number | boolean>
-type Edit = { values: Values; base: Values; revision: number }
+type Snapshot = { values: Values; settingsRevision: number }
+type Edit = Snapshot & { base: Values; revision: number }
+function snapshot(result: SettingsResult) {
+  const { settingsRevision, status, values } = result
+  if (
+    !Number.isSafeInteger(settingsRevision) ||
+    settingsRevision < 0 ||
+    !((status === 'ok' && values) || (status === 'no_data' && values === null))
+  )
+    return undefined
+  return { values: values ?? {}, settingsRevision, status }
+}
 export type Draft = Edit & { pluginId: string; digest: string; schema: string }
 const display = (value: Values[string]) =>
   typeof value === 'boolean' ? (value ? '是' : '否') : String(value ?? '—')
@@ -36,22 +46,24 @@ export function Settings({
     )
   const read = connected('query'),
     write = connected('command')
-  const [remote, setRemote] = useState<Values>()
+  const [remote, setRemote] = useState<Snapshot>()
   const [message, setMessage] = useState('')
   const [saving, setSaving] = useState(false)
   const [retry, setRetry] = useState(0)
   const controller = useRef<AbortController | null>(null)
   const pending = useRef(false)
-  const conflict = draft && remote && (draft.revision !== graph.revision || !equal(draft.base, remote))
-  const values = draft?.values ?? remote ?? {}
+  const conflict =
+    draft &&
+    remote &&
+    (draft.revision !== graph.revision ||
+      draft.settingsRevision !== remote.settingsRevision ||
+      !equal(draft.base, remote.values))
+  const values = draft?.values ?? remote?.values ?? {}
   async function query(signal: AbortSignal) {
-    const result = await host.call<{ status: string; values: Values }>('ports/query', signal, {
-      target,
-      operation: 'get',
-    })
-    if (result.status === 'no_data') return null
-    if (result.status !== 'ok' || !result.values) throw new Rejection(503, 'invalid_result')
-    return result.values
+    const result = await host.call<SettingsResult>('ports/query', signal, { target, operation: 'get' })
+    const current = snapshot(result)
+    if (!current) throw new Rejection(503, 'invalid_result')
+    return current
   }
   useEffect(() => {
     setRemote(undefined)
@@ -66,8 +78,8 @@ export function Settings({
     query(c.signal).then(
       (value) => {
         if (c.signal.aborted) return
-        setRemote(value ?? {})
-        setMessage(value ? '' : '还没有保存过设置')
+        setRemote(value)
+        setMessage(value.status === 'no_data' ? '还没有保存过设置' : '')
       },
       (err) => {
         if (!c.signal.aborted) {
@@ -105,33 +117,49 @@ export function Settings({
     const signal = controller.current!.signal
     let committed = false
     try {
-      const before = (await query(signal)) ?? {}
-      if (!equal(before, draft.base)) {
-        setRemote(before)
-        setMessage('宿主设置已变化')
-        return
-      }
-      const result = await host.call<{ status: string }>(
+      const result = await host.call<{ status: string; settingsRevision: number }>(
         'ports/command',
         signal,
-        { ...edit(graph), target, operation: 'save', payload },
+        {
+          ...edit(graph),
+          target,
+          operation: 'save',
+          payload,
+          expectedSettingsRevision: draft.settingsRevision,
+        },
         true,
       )
       if (result.status !== 'saved') throw Error()
       committed = true
-      const current = (await query(signal)) ?? {}
+      const current = await query(signal)
       setRemote(current)
-      if (equal(payload, current)) {
+      if (current.settingsRevision === result.settingsRevision && equal(payload, current.values)) {
         setDraft(undefined)
         setMessage('已保存 · 已回读')
-      } else setMessage('已提交，回读值与草稿不同')
+      } else setMessage('已提交，回读时设置已变化')
     } catch (error) {
       if (signal.aborted) return
       if (error instanceof Rejection && [403, 404].includes(error.status)) {
         setDraft(undefined)
         setRemote(undefined)
       }
-      if (error instanceof Rejection && error.status === 409) setRetry((x) => x + 1)
+      if (error instanceof Rejection && error.status === 409) {
+        const latest = error.current
+        if (
+          error.message === 'settings_conflict' &&
+          latest &&
+          'settingsRevision' in latest &&
+          latest.revision === graph.revision
+        ) {
+          const current = snapshot(latest)
+          if (current) {
+            setRemote(current)
+            setMessage('')
+            return
+          }
+        }
+        setRetry((x) => x + 1)
+      }
       setMessage(
         committed
           ? '已提交，暂时无法核对'
@@ -163,7 +191,7 @@ export function Settings({
           </aside>
         )}
         <p className={message.includes('已回读') ? 'ok' : ''} role="status">
-          {message} {draft && ' · 有未保存的草稿'}
+          {[message, draft && '有未保存的草稿'].filter(Boolean).join(' · ')}
         </p>
         {!host.stale && conflict && (
           <aside role="alert">
@@ -181,14 +209,28 @@ export function Settings({
                   <tr key={f.key}>
                     <td>{f.label}</td>
                     <td>{display(values[f.key])}</td>
-                    <td>{display(remote[f.key])}</td>
+                    <td>{display(remote.values[f.key])}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
             <div className="actions">
               <button onClick={() => setDraft(undefined)}>使用宿主值</button>
-              <button onClick={() => setDraft({ ...draft, base: remote, revision: graph.revision })}>
+              <button
+                onClick={() => {
+                  // Only carry local edits forward. Untouched fields belong to the newer snapshot.
+                  const changes = Object.entries(draft.values).filter(
+                    ([key, value]) => String(value) !== String(draft.base[key] ?? ''),
+                  )
+                  setDraft({
+                    settingsRevision: remote.settingsRevision,
+                    values: { ...remote.values, ...Object.fromEntries(changes) },
+                    base: remote.values,
+                    revision: graph.revision,
+                  })
+                  setMessage('')
+                }}
+              >
                 保留我的草稿
               </button>
             </div>
@@ -219,7 +261,8 @@ export function Settings({
                 const change = (v: string | boolean) => {
                   if (pending.current) return
                   setDraft({
-                    base: draft?.base ?? remote ?? {},
+                    base: draft?.base ?? remote.values,
+                    settingsRevision: draft?.settingsRevision ?? remote.settingsRevision,
                     revision: draft?.revision ?? graph.revision,
                     values: { ...values, [f.key]: v },
                   })

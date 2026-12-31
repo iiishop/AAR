@@ -62,7 +62,7 @@ npm run dev
 1. 把 [RelayPanel](backend/samples/RelayPanel) 整个目录复制到实际扫描位置的 `local/examples/` 下。自动发现后从目录定位「变更中继」，直接点「核对安装与授权」。在「安装详情」核对来源、摘要及目标位置。点「安装并启用」，核对管理面板和接收事件的组合权限，点「同意并启用」。无权限需求时直接提交。此时面板已绑定，缺少必需的 `Sample.Changed` 输入。
 2. 将 [NoteSettings](backend/samples/NoteSettings) 文件夹拖入画布，也可以点「选择文件夹」。不支持文件夹读取的浏览器可用「手动放入目录」查看目标位置，复制后重新扫描。「仅安装」不会启用插件。磁盘包回到旧版本时可能保留原有信任与授权，管理台在同一批操作中停用它。拖入包若预检会自动启用则阻止提交，可改用手动放入目录。取消会请求清理，重复 ID 或目标目录冲突不能覆盖原包。多项权限分别勾选，技术名称在详情中。换包需重新同意。其他窗口已完成安装时，重新预检后只能管理当前包，停用请走详情中的显式操作。核对后授权启用，事件和查询、保存通路自动连接，「变更中继」出现。
 3. 把笔记节点的「设置页」输出连到管理台的同名输入（`Manager.UI.SettingsPage`），确认后打开「笔记设置」。第一次还没有数据。填写内容、数量和启用状态并保存，重启同一宿主重新登录可回读。断开页面线会撤下入口并清除页面草稿，其他连接仍保留。重新接通可读取之前保存的值。
-4. 保存前会回查已有值，并使用装配修订提交。检测到变化时按字段比较后选择宿主值或保留草稿再保存。设置内容没有独立修订号，两个窗口在同一装配修订下同时通过回查仍可能相互覆盖。未保存内容仅在页面内存中，退出、会话失效或刷新会丢失。
+4. 两个窗口编辑同一插件时，先保存的修改生效。另一个窗口保存时会看到「我的草稿」和「宿主当前」。选「使用宿主值」会放弃本地草稿。选「保留我的草稿」会保留本地改过的字段，其余字段采用宿主当前值。核对后再点保存。未保存内容仅在页面内存中，退出、会话失效或刷新会丢失。
 
 ## 插件目录与 SDK
 
@@ -112,7 +112,27 @@ done
 `activate` 合并了 `install`（附 digest）、`trust`（附 digest 和 grants）、`enable`。还可 `disable`、`revoke`、`uninstall`，保留私有数据和磁盘包。启停可附可选部件 `part`。连线动作如 `{"kind":"disconnect","from":"sample.writer/main/changed","to":"sample.reader/main/updates"}`，改用 `connect` 可显式恢复。每次新提交使用新 UUID，响应丢失时以相同请求重试。主体、修订或回执冲突返回 409，请重读图再决定。预检和失败提交不发布新装配。
 
 4. `GET /canvas/layout` 返回主体、独立修订、`nodes` 坐标字典与 `viewport`（x、y、zoom）。`POST /canvas/layout` 整份提交 nodes、viewport 和 expectedSubjectId、expectedRevision、changeId。修订冲突返回 409 与 current，不能直接覆盖。
-5. 两个程序集显示 `pendingRestart` 时重启并重新登录。通过 `GET /ports/console` 获取当前有效贡献。向 `POST /ports/query` 发送 `{"target":"sample.reader/main/view","operation":"get"}`，首次连接返回 `status: no_data`。向 `POST /ports/command` 发送 `{"target":"sample.writer/main/edit","operation":"save","payload":{"text":"hello"}}`，再查 Reader 可读到 hello。断开事件连线后再保存，Reader 保留旧值。设置保存可同时附上上述三个并发字段以启用幂等回执，校验当前装配修订，保存本身不推进装配修订。非法字段返回 400，无权返回 403，未绑定返回 404，处理故障返回 503。
+5. 两个程序集显示 `pendingRestart` 时重启并重新登录。通过 `GET /ports/console` 获取当前有效贡献。向 `POST /ports/query` 发送 `{"target":"sample.reader/main/view","operation":"get"}`，首次连接返回 `status: no_data`、`values: null`、`settingsRevision: 0` 及页面定义 `page`。以同样方式读取 `sample.writer/main/edit`，使用 **Writer 自己的** 设置修订保存。再查 Reader 可读到 hello。断开事件连线后再保存，Reader 保留旧值。
+
+### 设置保存与并发
+
+向 `POST /ports/command` 发送以下请求。示例中的主体和装配修订取自当前装配图，设置修订取自所编辑插件的最近一次读取，每次新提交生成新的 UUID。
+
+```json
+{
+  "target": "sample.writer/main/edit",
+  "operation": "save",
+  "payload": { "text": "hello" },
+  "expectedSubjectId": "<subjectId>",
+  "expectedRevision": 5,
+  "expectedSettingsRevision": 0,
+  "changeId": "20b1b05e-b845-45b2-a071-212c892f6550"
+}
+```
+
+- 宿主在提交时先校验装配修订，再校验设置修订。成功返回 `status: saved`、`events` 和新的 `settingsRevision`。每次保存及事件实际改变订阅者数据时，分别递增相应插件的设置修订，重启后保留。装配修订不变。
+- 装配过期返回 `409 revision_conflict`，须重新核对装配。设置过期返回 `409 settings_conflict`，不写入。响应的 `current` 含 `page`、`status`、`values`、`settingsRevision` 和装配修订 `revision`。保留草稿，核对后使用最新两项修订和新 `changeId` 提交。
+- 回执丢失时可原样重试，同一 `changeId` 改参复用返回 `409 change_id_reused`。管理台每次保存都传非负的 `expectedSettingsRevision` 和其余三个并发字段。旧调用方省略设置修订时不校验设置版本。字段非法返回 400，无权返回 403，未绑定返回 404，处理故障返回 503。
 
 ## 测试与构建
 
