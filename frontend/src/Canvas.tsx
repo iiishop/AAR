@@ -358,6 +358,7 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
   }, [coords, measurements, links, flow, initialized])
   const edges: Edge[] = links.map((l) => {
     const change = delta.get(linkId(l))
+    const route = paths.get(linkId(l))
     const source = owner(l.from),
       target = owner(l.to)
     const port = focusedPort ?? start
@@ -400,7 +401,7 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
       sourceHandle: l.from,
       targetHandle: l.to,
       type: 'wire',
-      data: { pulse: pulse === linkId(l), change, points: paths.get(linkId(l)) },
+      data: { pulse: pulse === linkId(l), change, route },
       style: {
         stroke,
         opacity: dimmed ? 0.27 : 1,
@@ -410,7 +411,7 @@ function Board({ setImpacted, host, g, layout, title, focus, open }: Props) {
       },
       markerEnd: {
         type: MarkerType.ArrowClosed,
-        color: stroke,
+        color: change && route?.join ? '#656ae1' : stroke,
         width: change || emphasize ? 8 : 12,
         height: change || emphasize ? 8 : 12,
       },

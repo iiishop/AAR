@@ -18,8 +18,7 @@ import {
   Server,
   Puzzle,
 } from 'lucide-react'
-import { rounded } from './routing'
-import type { Point } from './graph'
+import { wirePaths, type WireRoute } from './routing'
 import { portDisplay } from './capabilities'
 import { type Package, type Graph, type Port, type Part, reason } from './graph'
 
@@ -161,21 +160,57 @@ export function Card({ data, id }: NodeProps<Node<Data>>) {
 }
 export function Wire(props: EdgeProps) {
   const { sourceX: x, sourceY: y, targetX: u, targetY: v, markerEnd, style, data } = props
-  const track = data?.points as Point[] | undefined
+  const route = data?.route as WireRoute | undefined
+  const { fork, join, points } = route ?? {}
+  const source = { x, y },
+    target = { x: u, y: v }
   const [fallback, mx, my] = getSmoothStepPath(props)
-  const path = track ? rounded([{ x, y }, ...track, { x: u, y: v }]) : fallback
-  const marker = track?.[0] ?? { x: mx, y: my }
+  const { path, branch } = route
+    ? wirePaths(source, target, route)
+    : { path: fallback, branch: fallback }
+  const marker = points?.[0] ?? { x: mx, y: my }
+  const trunkColor = data?.change ? '#656ae1' : style?.stroke
   return (
     <>
+      <path
+        d={branch}
+        fill="none"
+        stroke="#eff4f9"
+        strokeWidth={8}
+        pointerEvents="none"
+        opacity={style?.opacity}
+      />
       <BaseEdge
         path={path}
         style={style}
         markerEnd={markerEnd}
-        interactionWidth={15}
+        interactionWidth={0}
+        pointerEvents="none"
         label={props.label}
         labelStyle={{ fontSize: 12, fill: '#8c4a0c' }}
         labelX={marker.x}
         labelY={marker.y}
+      />
+      {/* A shared segment has no unique binding. Only the branch receives pointer events. */}
+      {[
+        { port: source, hub: fork, name: 'fork' },
+        { port: target, hub: join, name: 'join' },
+      ].map(
+        ({ port, hub, name }) =>
+          hub && (
+            <g key={name} opacity={style?.opacity} pointerEvents="none" className={name}>
+              <line x1={port.x} y1={port.y} x2={hub.x} y2={hub.y} stroke={trunkColor} strokeWidth={5} />
+              <circle cx={hub.x} cy={hub.y} r={5.5} fill={trunkColor} />
+            </g>
+          ),
+      )}
+      <path
+        d={branch}
+        className="react-flow__edge-interaction"
+        fill="none"
+        stroke="transparent"
+        strokeWidth={15}
+        pointerEvents="stroke"
       />
       {data?.pulse ? <path d={path} pathLength={1} className="wireSuccess" aria-hidden="true" /> : null}
       {data?.change ? <path d={path} pathLength={1} className="wireTrace" aria-hidden="true" /> : null}
