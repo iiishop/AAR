@@ -12,6 +12,24 @@ export type Controls = {
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype
 }
+function json(value: unknown, ancestors = new Set<object>()): boolean {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true
+  if (typeof value !== 'object') return Number.isFinite(value)
+  if (ancestors.has(value)) return false
+  const array = Array.isArray(value)
+  if (array ? Object.getPrototypeOf(value) !== Array.prototype : !record(value)) return false
+  const keys = Reflect.ownKeys(value)
+  if (array && keys.length !== value.length + 1) return false
+  ancestors.add(value)
+  const valid = keys.every((key, i) => {
+    if (array && key === 'length') return true
+    if (typeof key !== 'string' || (array && key !== String(i))) return false
+    const field = Object.getOwnPropertyDescriptor(value, key)
+    return !!field?.enumerable && 'value' in field && json(field.value, ancestors)
+  })
+  ancestors.delete(value)
+  return valid
+}
 function scalar(value: unknown): value is SettingsValues[string] {
   return (
     typeof value === 'string' ||
@@ -53,8 +71,33 @@ export function dispatch(
       (typeof targetPort !== 'string' || !targetPort.startsWith(context.pluginId + '/'))
     )
       return reject()
+    if (
+      (context.kind === 'panel' && targetPort === undefined) ||
+      typeof operation !== 'string' ||
+      !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(operation) ||
+      (payload !== undefined && !json(payload))
+    )
+      return reject()
+    const generic =
+      targetPort !== undefined && (context.kind === 'panel' || targetPort !== context.target)
+    if (generic && operation !== 'save') {
+      const params = { targetPort, operation, payload }
+      if (method === 'ports.query') return launch.call('Host.Management.Query', params, signal)
+      if (
+        (expectedSubjectId !== undefined && expectedSubjectId !== context.subjectId) ||
+        (expectedRevision !== undefined && !revision(expectedRevision)) ||
+        (expectedSettingsRevision !== undefined && !revision(expectedSettingsRevision)) ||
+        (changeId !== undefined && typeof changeId !== 'string')
+      )
+        return reject()
+      return launch.call(
+        'Host.Management.Command',
+        { ...params, expectedSubjectId, expectedRevision, expectedSettingsRevision, changeId },
+        signal,
+      )
+    }
     if (method === 'ports.query' && operation === 'get')
-      return launch.call({ operation, targetPort }, signal)
+      return launch.call('Host.Management.Query', { operation, targetPort }, signal)
     if (
       method === 'ports.command' &&
       operation === 'save' &&
@@ -65,6 +108,7 @@ export function dispatch(
       typeof changeId === 'string'
     )
       return launch.call(
+        'Host.Management.Command',
         {
           operation,
           targetPort,

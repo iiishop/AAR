@@ -22,8 +22,8 @@ export type AarPluginUiContext = {
   revision: number
   settings?: SettingsHostState
 }
-export type Query = { operation: 'get'; targetPort?: string }
-export type Command = {
+export type SettingsQuery = { operation: 'get'; targetPort?: string }
+export type SettingsCommand = {
   operation: 'save'
   targetPort?: string
   payload: SettingsValues
@@ -32,6 +32,11 @@ export type Command = {
   expectedSettingsRevision: number
   changeId: string
 }
+type PortRequest = { targetPort: string; operation: string; payload?: unknown }
+export type Query = SettingsQuery | PortRequest
+export type Command =
+  | SettingsCommand
+  | (PortRequest & Partial<Omit<SettingsCommand, 'operation' | 'targetPort' | 'payload'>>)
 export type Choice = 'mine' | 'remote'
 export type UiEvent =
   | { type: 'settings-state'; state: SettingsHostState }
@@ -41,8 +46,8 @@ export interface AarPluginUiHost {
   readonly context: AarPluginUiContext
   subscribe(listener: (event: UiEvent) => void): () => void
   ports: {
-    query(params: Query): Promise<SettingsResult>
-    command(params: Command): Promise<{ status: 'saved'; settingsRevision: number }>
+    query<T = SettingsResult>(params: Query): Promise<T>
+    command<T = { status: 'saved'; settingsRevision: number }>(params: Command): Promise<T>
   }
   settings: {
     readonly state?: SettingsHostState
