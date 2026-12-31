@@ -248,6 +248,10 @@ internal sealed partial class PluginHost
         }
         catch (Exception)
         {
+            // WaitAsync can resume inline on the cancelling thread, before the handler's
+            // own token callbacks run. Never pass that stack on to the port caller.
+            if (token.IsCancellationRequested)
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             caller.ThrowIfCancellationRequested();
             return token.IsCancellationRequested || !Live() ? Unavailable() : Error(503, "handler_fault");
         }

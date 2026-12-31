@@ -24,6 +24,7 @@ public partial class PluginTests
         await Post("/api/ports/query", new { target = "a/main/read", operation = " " }, 400);
     }
 
+    readonly ConcurrentQueue<Task<PortResult>> handlers = new();
     readonly ConcurrentQueue<string> trace = new();
     readonly ConcurrentDictionary<string, IPluginContext> contexts = new();
     static readonly TimeSpan Limit = TimeSpan.FromSeconds(4);
@@ -31,8 +32,9 @@ public partial class PluginTests
     async Task StartRuntime(bool broken = false)
     {
         // Each copy of the test assembly runs in its own load context. Share only SDK/BCL types.
-        AppDomain.CurrentDomain.SetData(nameof(RuntimeProbe), (Action<string, IPluginContext>)((step, context) =>
+        AppDomain.CurrentDomain.SetData(nameof(RuntimeProbe), (Action<string, IPluginContext, Task<PortResult>?>)((step, context, work) =>
         {
+            if (work != null) { handlers.Enqueue(work); return; }
             contexts[context.PluginId] = context;
             trace.Enqueue(step + context.PluginId);
         }));
@@ -59,6 +61,33 @@ public partial class PluginTests
         finally { AppDomain.CurrentDomain.SetData(nameof(RuntimeProbe), null); }
         await Authenticate();
         Assert.Equal(["start b", "start a"], trace.Where(x => x is "start a" or "start b"));
+    }
+
+    [Fact]
+    public async Task RuntimeCancellationDoesNotRunCallerInsideTokenDispatch()
+    {
+        await StartRuntime();
+        var ports = contexts["a"].Ports;
+        var frames = new Frames();
+        using var caller = new CancellationTokenSource();
+        // No test synchronization context. Detect reentrancy without blocking the dispatcher.
+        var reentered = await Task.Run(async () =>
+        {
+            var pending = ports.InvokeAsync("x", "b/probe/x", "wait", stream: frames, cancellationToken: caller.Token);
+            await frames.Ready.Task.WaitAsync(Limit);
+            using var cancelling = new ThreadLocal<bool>();
+            var probe = pending.ContinueWith(_ => cancelling.Value, CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            cancelling.Value = true;
+            try { caller.Cancel(); }
+            finally { cancelling.Value = false; }
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(Limit));
+            return await probe.WaitAsync(Limit);
+        });
+        Assert.False(reentered);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Assert.Single(handlers).WaitAsync(Limit));
+        Assert.Contains("late rejected b", trace);
+        Assert.Equal(2, frames.Items.Count);
     }
 
     [Theory]
@@ -110,7 +139,9 @@ public partial class PluginTests
         Assert.Empty(a.Ports.ListPeers("x"));
         Assert.Equal(503, (await a.Ports.InvokeAsync("x", peer, "run")).Status);
         Assert.Equal(503, (await pending.WaitAsync(Limit)).Status);
-        Assert.True(SpinWait.SpinUntil(() => trace.Contains("stop b") && trace.Contains("late rejected b"), Limit));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Assert.Single(handlers).WaitAsync(Limit));
+        Assert.Contains("late rejected b", trace);
+        Assert.True(SpinWait.SpinUntil(() => trace.Contains("stop b"), Limit));
         Assert.Equal(2, frames.Items.Count);
 
         if (removePeer) Directory.Move(away, dir);
@@ -260,7 +291,8 @@ public partial class PluginTests
             cancel.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(Limit));
         }
-        Assert.True(SpinWait.SpinUntil(() => trace.Contains("late rejected b"), Limit));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => handlers.Last().WaitAsync(Limit));
+        Assert.Contains("late rejected b", trace);
         Assert.Equal([1, 2], frames.Items.Select(x => x.GetInt32()));
     }
 
@@ -286,8 +318,9 @@ public partial class PluginTests
 public sealed class RuntimeProbe : IPluginLifecycle, IPortRequestHandler
 {
     IPluginContext context = null!;
-    readonly Action<string, IPluginContext> record =
-        (Action<string, IPluginContext>)AppDomain.CurrentDomain.GetData(nameof(RuntimeProbe))!;
+    readonly Action<string, IPluginContext, Task<PortResult>?> observe =
+        (Action<string, IPluginContext, Task<PortResult>?>)AppDomain.CurrentDomain.GetData(nameof(RuntimeProbe))!;
+    void record(string step, IPluginContext part) => observe(step, part, null);
 
     public void Initialize(IPluginContext value)
     {
@@ -309,7 +342,14 @@ public sealed class RuntimeProbe : IPluginLifecycle, IPortRequestHandler
         return ValueTask.CompletedTask;
     }
 
-    public async Task<PortResult> HandleAsync(PortInvocation call, IPortStreamWriter? stream, CancellationToken token)
+    public Task<PortResult> HandleAsync(PortInvocation call, IPortStreamWriter? stream, CancellationToken token)
+    {
+        var work = RunAsync(call, stream, token);
+        observe("handler", context, work);
+        return work;
+    }
+
+    async Task<PortResult> RunAsync(PortInvocation call, IPortStreamWriter? stream, CancellationToken token)
     {
         if (call.Operation == "throw") throw new InvalidOperationException();
         if (call.Operation == "wait")
